@@ -1,5 +1,7 @@
 # Hot Shots Golf recompilation status
 
+> A dated log, oldest first. The early entries describe the third-party fixed 1.02 profile; from update 40 (2026-11-19) the supported build is the official 1.03 update. To install and play, read [INSTALL.md](INSTALL.md).
+
 Updated 2026-11-17.
 
 ## Current milestone: initial native scaffold

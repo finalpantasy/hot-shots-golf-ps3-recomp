@@ -89,7 +89,7 @@ The release zip (`HotShotsGolfRecomp-<version>-win64.zip`) holds the launcher an
 | `dev_flash/` | next to the exe | The firmware folder from your own `PS3UPDAT.PUP`. The game needs its fonts (`data/font/`). |
 | `hdd0/game/NPUA80864/USRDIR/` (optional) | under this folder | The data files from the official 1.01 and 1.02 updates, every file except `EBOOT.BIN`, with 1.02 copied over 1.01. They add Toro and Kuro and the other 1.02 data. |
 
-The official executables are encrypted with a per-game license file. You decrypt `EBOOT.elf` with your own license, for example in RPCS3. The project does not supply one. [docs/recomp-process.md](docs/recomp-process.md) describes the extraction steps.
+The official executables are encrypted with a per-game license file. You decrypt `EBOOT.elf` with your own license, for example in RPCS3. The project does not supply one. [docs/INSTALL.md](docs/INSTALL.md) walks through every step, from your packages to a running game.
 
 **Ultimate Edition.** The launcher builds the game data from your US base game and the extracted Japanese updates 01.01 to 01.27, and can extract the update `.pkg` files first. You also supply the decrypted JP 1.27 `EBOOT.elf`. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
 
@@ -160,9 +160,9 @@ The lift writes about 2.3 GB of C++ and the first build takes a long time. Later
 
 ## Release goals
 
-1. Ready-to-run executables with a standalone settings launcher. Players do not build anything.
-2. Portable by default. Every file stays in the executable's folder, so deleting the folder removes the game.
-3. A command-line flag for every setting.
+1. Ready-to-run executables with a standalone settings launcher. Players do not build anything. Done since v0.2.0.
+2. Portable by default. Every file stays in the executable's folder, so deleting the folder removes the game. Done.
+3. A command-line flag for every setting. See [docs/CLI.md](docs/CLI.md).
 
 ## Credits
 
