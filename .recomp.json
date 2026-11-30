@@ -1,0 +1,15 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Hot Shots Golf: World Invitational",
+  "wikidata": "Q2369137",
+  "system": "PS3",
+  "type": "recomp",
+  "original": { "region": "USA", "revision": "1.03", "serial": "NPUA80864" },
+  "project": "Hot Shots Golf: World Invitational PC Port",
+  "status": "released",
+  "targets": ["Windows"],
+  "toolchain": "Ps3recomp",
+  "approach": "Static recompilation of the PS3 executable to x86-64, D3D12 renderer",
+  "maintainers": [{ "name": "finalpantasy", "link": "https://github.com/finalpantasy" }],
+  "notes": "Full rounds play. Any resolution, ultrawide, up to 240 FPS, HD texture packs, movies. Ultimate Edition: the Japanese 1.27 build with English text and capsule machine unlocks. Next: ready-to-run executables with a standalone settings launcher; first-time shader compiles still pause."
+}
