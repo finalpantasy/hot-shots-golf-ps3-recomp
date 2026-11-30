@@ -1,5 +1,7 @@
 # Pinned lead orchestrator handoff — Hot Shots Golf PS3 recomp
 
+> **Historical.** This document records the project's state on 2026-11-17, when it targeted a third-party fixed 1.02 executable. The supported build is now the official 1.03 update (`pipeline-1.03.toml`; see STATUS.md update 40). To install and play, read [INSTALL.md](INSTALL.md).
+
 Prepared 2026-11-17. Recipient: Claude, continuing worker and integration owner. Delivery: shared workspace `F:\Hotshots Golf`.
 
 ## Your first actions: establish and pin the orchestrator

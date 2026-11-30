@@ -1,5 +1,7 @@
 # Hot Shots Golf recompilation process
 
+> This is the project's engineering process, written on 2026-11-17 before the official 1.03 executable was decrypted; its 1.02 references are from then. It is not an install guide. To install and play, read [INSTALL.md](INSTALL.md).
+
 This is the project-owned implementation of the processes surveyed in `docs/research/ps3-recomp-repository-survey.md`. It takes effect when the user says the rip is complete. Until then, do not inspect or transform game packages.
 
 ## 1. Pin every input and tool
