@@ -41,6 +41,7 @@ On Windows, the launcher sets the game process's profile and temp paths under `<
 | `--rsx-srv-dedup <0 or 1>` | `RSX_SRV_DEDUP` | 1 | Reuse matching shader resource descriptor tables. | wired |
 | `--rsx-vtx-fast <0 or 1>` | `RSX_VTX_FAST` | 1 | Use the per-draw vertex fetch plan. | wired |
 | `--rsx-strip-ix <0 or 1>` | `RSX_STRIP_IX` | 1 | Use indices for triangle strips, fans, and polygons. | wired |
+| `--rsx-async-pso <0 or 1>` | `RSX_ASYNC_PSO` | 0 | On a cold shader cache, skip a draw while a worker builds its pipeline instead of waiting for it. Fewer pauses, but objects can be missing for a few frames. | wired |
 | `--rsx-prof <0–2>` | `RSX_PROF` | 0 | D3D12 timings. Use 1 for a summary or 2 for a breakdown. | wired |
 | `--rsx-speed-check <n>` | `RSX_SPEED_CHECK` | 0 | Compare optimized and original draw results. For vertex and strip checks, sample one in every n. Use with `--rsx-prof` to see the counts. | wired |
 | `--mute` | `PS3_MUTE` | off | Silence Windows audio output. Mixing and WAV capture stay active. | wired |

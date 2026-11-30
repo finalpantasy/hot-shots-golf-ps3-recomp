@@ -1,0 +1,60 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4488,6 +4488,24 @@ static int s_fp_prefetch = 0;                          /* vp_get_fp_pso: queue a
+ static u64 s_pj_batch = 0;
+ static u32 s_pj_queued, s_pj_used, s_pj_inline, s_pj_dropped;
+ static double s_pj_wait;
++/* RSX_ASYNC_PSO=1 (default 0, off): a draw whose pipeline a worker is still
++ * building is skipped instead of waited for; the pipeline goes into the cache
++ * when it is done (pso_job_gc) and the next frames draw normally. Removes the
++ * frame thread's pipeline waits on a cold cache at the cost of objects missing
++ * for a frame or a few. A draw that renders into a texture only once (drawn on
++ * one frame, sampled later) stays missing until the game redraws it. Draws whose
++ * pipeline is not queued yet, and vertex shader waits, are unchanged. */
++static int s_pso_pending;              /* vp_get_fp_pso returned NULL for a pipeline still being built */
++static u32 s_async_skipped, s_async_frames;
++static int rsx_async_pso(void)
++{
++    static int v = -1;
++    if (v < 0) {
++        const char* e = getenv("RSX_ASYNC_PSO"); v = e ? atoi(e) : 0;
++        if (v) fprintf(stderr, "[shader] RSX_ASYNC_PSO=1: draws skip pipelines that are still being built%c", 10);
++    }
++    return v;
++}
+ static void pso_job_run(PsoJob* j)
+ {
+     ID3DBlob* pb = NULL;
+@@ -4765,6 +4783,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+         const int ji = pso_job_find(&fk);
+         if (ji >= 0) {
+             if (s_fp_prefetch) return NULL;
++            if (s_pj[ji]->state != 2 && rsx_async_pso()) { s_pso_pending = 1; return NULL; }
+             u32 jfp = 0;
+             pso = pso_job_take(ji, &hr, &jfp);
+             if (!pso) {
+@@ -9508,6 +9527,7 @@ static void render_frame(void)
+                 u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
+                 const double _lp0 = rsx_prof2() ? perf_now() : 0.0;
+                 const int _reuse = dr->pso_tag && dr->pso_tag == fp_tag() && !speed_chk();
++                s_pso_pending = 0;
+                 ID3D12PipelineState* dpso =
+                     _reuse ? dr->pso_pre :
+                     dr->fp_addr ? vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key,
+@@ -9519,6 +9539,15 @@ static void render_frame(void)
+                                                 unnorm_mask, unnorm_dim, dr->zs_key, dr_shadow_key(dr)) : NULL;
+                 if (speed_chk() && dr->fp_addr && dr->pso_tag && dr->pso_tag == fp_tag())
+                     ck(CK_PSO, dpso != dr->pso_pre);
++                if (!dpso && s_pso_pending) {   /* RSX_ASYNC_PSO: its pipeline is still being built */
++                    if (_lp0) s_rp[RP_LOOP_PSO] += perf_now() - _lp0;
++                    static u32 last_batch_frame = ~0u;
++                    if (last_batch_frame != (u32)s_pj_batch) { last_batch_frame = (u32)s_pj_batch; s_async_frames++; }
++                    if (!(s_async_skipped++ % 200))
++                        fprintf(stderr, "[shader] RSX_ASYNC_PSO: %u draws skipped in %u batches while their pipelines were built%c",
++                                s_async_skipped, s_async_frames, 10);
++                    continue;
++                }
+                 if (_lp0) s_rp[RP_LOOP_PSO] += perf_now() - _lp0;
+                 s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list,
+                                                          dpso ? dpso : vpso);
