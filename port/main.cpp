@@ -459,6 +459,19 @@ static std::string find_game_files(const CliOptions& options, ResolvedPaths& pat
         return disc_sfo;
     }
 
+    /* The release layout (README, PLAYING.md): EBOOT.elf beside the exe, the base
+     * game (PARAM.SFO, USRDIR) in game/. The base game's USRDIR holds only the
+     * encrypted EBOOT.BIN, so look for the decrypted ELF beside the exe too. */
+    const std::string side_elf = paths.build_dir + "/EBOOT.elf";
+    if (options.elf.empty() && file_exists(side_elf)) {
+        for (const std::string& s : {sfo, disc_sfo}) {
+            if (file_exists(s)) {
+                paths.elf = side_elf;
+                return s;
+            }
+        }
+    }
+
     const char* vfs_environment = getenv("PS3_VFS_ROOT");
     if (options.elf.empty() && options.game_dir.empty() && (!vfs_environment || !*vfs_environment)) {
         const std::string flat_sfo = paths.build_dir + "/PARAM.SFO";
@@ -818,13 +831,20 @@ int main(int argc, char** argv)
 
     const std::string sfo = find_game_files(opt, rp);
     if (sfo.empty()) {
+        const bool have_sfo = file_exists(rp.vfs_root + "/PARAM.SFO") ||
+                              file_exists(rp.vfs_root + "/PS3_GAME/PARAM.SFO");
+        const std::string side_elf = rp.build_dir + "/EBOOT.elf";
+        const bool have_elf = file_exists(rp.elf) || (opt.elf.empty() && file_exists(side_elf));
         fprintf(stderr,
                 "Game files not found.\n"
-                "Put PARAM.SFO and USRDIR/EBOOT.elf for this build's game profile in:\n"
-                "  %s\n"
-                "Use --game-dir or --elf to select another location.\n"
-                "ELF path checked: %s\n",
-                rp.vfs_root.c_str(), rp.elf.c_str());
+                "  Base game (PARAM.SFO and USRDIR from the 1.00 package): %s\n"
+                "    %s\n"
+                "  Decrypted EBOOT.elf for this build: %s\n"
+                "    %s\n",
+                have_sfo ? "found" : "MISSING", rp.vfs_root.c_str(),
+                have_elf ? "found" : "MISSING",
+                opt.elf.empty() ? (side_elf + "  (or " + rp.elf + ")").c_str() : rp.elf.c_str());
+        fprintf(stderr, "Use --game-dir or --elf to select another location.\n");
         keep_explorer_message_open(argc);
         return 1;
     }

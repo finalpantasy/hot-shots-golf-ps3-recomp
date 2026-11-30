@@ -66,7 +66,7 @@ The US font set uses `data/font/SCE-PS3-RD-R-LATIN2.TTF` under the firmware fold
 
 ## Game files
 
-Put the extracted US game files in the `game` folder next to the executable. The folder needs `PARAM.SFO` and `USRDIR/EBOOT.elf` from the inputs for the selected fixed 1.02 or official 1.03 build. The launcher also checks for both files directly next to the executable. An alternate game root can contain the same layout under `PS3_GAME`.
+Put the extracted US base game (`PARAM.SFO` and `USRDIR` from the 1.00 package) in the `game` folder next to the executable, and the decrypted `EBOOT.elf` for this build directly next to the executable. Without `--elf`, the executable looks for the ELF beside itself, then at `game/USRDIR/EBOOT.elf`. The game folder can also hold the disc layout under `PS3_GAME`, and with no `--game-dir`, `PARAM.SFO` and `USRDIR/EBOOT.elf` can sit directly next to the executable. When files are missing, the message says which one and where it looked.
 
 The executable expects the US title ID `NPUA80864` in `PARAM.SFO`. On Windows it checks the ELF against the selected profile's SHA-256 in the project manifest before running the lifted code. Missing or incompatible startup files produce a setup message and exit code 1. A fresh Explorer console waits for Enter so the message stays visible.
 
