@@ -57,6 +57,7 @@ import time
 FROZEN = bool(getattr(sys, "frozen", False))
 SETTINGS_NAME = "hsg_settings.json"
 EXE_NAME = "HotShotsGolfRecomp.exe"
+US_FONT = "SCE-PS3-RD-R-LATIN2.TTF"   # the firmware font the US build opens (libs/font/cellFont.c)
 if FROZEN:
     HERE = os.path.dirname(os.path.abspath(sys.executable))
     ROOT = HERE
@@ -324,6 +325,20 @@ def eff_path(s, settings_file, key, ed=None):
     return ""
 
 
+def us_game_sfo(s, settings_file, exe):
+    """(PARAM.SFO path or '', folder checked) for the US edition, the same places the
+    exe looks (port/main.cpp find_game_files): <game>/PARAM.SFO, <game>/PS3_GAME/PARAM.SFO,
+    then, with no game folder chosen, PARAM.SFO directly beside the exe."""
+    exe_dir = os.path.dirname(exe)
+    g = eff_path(s, settings_file, "game_dir")
+    cands = [g] if g else [os.path.join(exe_dir, "game")]
+    cands = [os.path.join(c, "PARAM.SFO") for c in cands] + \
+            [os.path.join(c, "PS3_GAME", "PARAM.SFO") for c in cands]
+    if not g:
+        cands.append(os.path.join(exe_dir, "PARAM.SFO"))
+    return _first(cands), (g or os.path.join(exe_dir, "game"))
+
+
 def profile_name_ok(name):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,31}", name or "")) and \
         not name.endswith((" ", ".")) and name.lower() != DEFAULT_PROFILE.lower() and \
@@ -418,6 +433,19 @@ def validate(s, settings_file):
         if not g or not os.path.isfile(os.path.join(g, "PARAM.SFO")):
             errs.append("The Ultimate game data was not found (%s).\nOpen the Ultimate setup tab and "
                         "press Build the Ultimate data." % (g or ult_out_dir(s, base) + "/game"))
+    else:
+        sfo, g = us_game_sfo(s, settings_file, exe)
+        if not sfo:
+            errs.append("The base game was not found: no PARAM.SFO in %s\n"
+                        "Put the extracted 1.00 base game there (PARAM.SFO and USRDIR), "
+                        "or set the Game folder under Advanced." % g)
+    fonts = os.path.join(eff_path(s, settings_file, "dev_flash") or
+                         os.path.join(os.path.dirname(exe), "dev_flash"), "data", "font")
+    need = fonts if ult else os.path.join(fonts, US_FONT)
+    if not (os.path.isdir if ult else os.path.isfile)(need):
+        errs.append("The firmware fonts were not found: %s\n"
+                    "Put the dev_flash folder from your own PS3 firmware next to the game, "
+                    "or set the dev_flash folder under Advanced." % need)
     try:
         w, h = resolve_size(s)
         if not (160 <= w <= 16384 and 160 <= h <= 16384):
@@ -547,6 +575,29 @@ def open_run_log(settings_file):
         return open(path, "ab", buffering=0), path
     except OSError:
         return None, None
+
+
+EARLY_EXIT_S = 20      # a failed start (missing or wrong file) exits within a second or two
+
+
+def early_exit_message(rc, log_path, lines=12):
+    """Text for a game that quit with an error right after Save and Play: the exit code
+    and the last lines it printed, so the reason is on screen and not only in the log."""
+    tail = []
+    if log_path:
+        try:
+            with open(log_path, "rb") as f:
+                text = f.read()[-16384:].decode("utf-8", "replace")
+            tail = [l.rstrip() for l in text.splitlines()
+                    if l.strip() and not l.startswith("[launcher]")][-lines:]
+        except OSError:
+            pass
+    msg = "The game closed right after starting (exit code %d, 0x%08X)." % (rc, rc & 0xFFFFFFFF)
+    if tail:
+        msg += "\n\nIt printed:\n" + "\n".join(tail)
+    if log_path:
+        msg += "\n\nFull log: " + log_path
+    return msg
 
 
 def launch(s, settings_file, wait=False):
@@ -1200,9 +1251,21 @@ def run_gui(settings_file):
             return
         save_settings(state["file"], cur)
         try:
-            launch(cur, state["file"])
+            proc = launch(cur, state["file"])
         except Exception as e:                                # noqa: BLE001
             messagebox.showerror("Launch failed", str(e))
+            return
+        t0 = time.time()
+
+        def watch_start():          # the game's errors go to the log; show a quick failure here
+            rc = proc.poll()
+            if rc is None:
+                if time.time() - t0 < EARLY_EXIT_S:
+                    root.after(500, watch_start)
+            elif rc != 0:
+                messagebox.showerror("The game stopped",
+                                     early_exit_message(rc, getattr(proc, "log_path", "")))
+        root.after(500, watch_start)
 
     def choose_folder():
         p = filedialog.askdirectory(title="Folder for " + SETTINGS_NAME)
