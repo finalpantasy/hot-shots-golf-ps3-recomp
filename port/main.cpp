@@ -938,7 +938,10 @@ int main(int argc, char** argv)
     cli_setenv("PS3_GAMEDATA_ROOT", rp.savedata.c_str());
     cli_setenv("PS3_DEV_FLASH", firmware.c_str());
     cli_setenv("PS3_CAMERA", "0");
-    cli_setenv("PS3_HTTP_OFFLINE", "1");
+    /* HTTP stays offline unless the environment says otherwise
+     * (PS3_HTTP_OFFLINE=0 with PS3_NET_CAPTURE=1 logs requests, sends none). */
+    if (!getenv("PS3_HTTP_OFFLINE"))
+        cli_setenv("PS3_HTTP_OFFLINE", "1");
     /* HSG_MOVIES=0: skip the movies, as builds without a decoder did. The
      * runtime's cellSail then reports each one as played to its end at once. */
     if (const char* movies = getenv("HSG_MOVIES"); movies && movies[0] == '0')
