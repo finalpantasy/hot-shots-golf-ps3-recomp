@@ -42,6 +42,7 @@ struct CliOptions {
     int  rsx_srv_dedup = -1;
     int  rsx_vtx_fast = -1;
     int  rsx_strip_ix = -1;
+    int  rsx_async_pso = -1;
     int  rsx_prof = -1;
     int  rsx_speed_check = -1;
     int  jc_parallel = -1;

@@ -69,6 +69,8 @@ static const char kHelp[] =
 "                      Env RSX_VTX_FAST. Enabled by default.\n"
 "  --rsx-strip-ix <0|1>  Use indices for triangle strips, fans, and polygons.\n"
 "                      Env RSX_STRIP_IX. Enabled by default.\n"
+"  --rsx-async-pso <0|1>  Skip a draw while a worker builds its pipeline.\n"
+"                      Env RSX_ASYNC_PSO. Off by default.\n"
 "  --rsx-prof <0|1|2>  D3D12 timing. Use 1 for a summary or 2 for details.\n"
 "                      Env RSX_PROF. Disabled by default.\n"
 "  --rsx-speed-check <n>  Compare optimized results with the original path.\n"
@@ -151,6 +153,7 @@ static constexpr RsxOption kRsxOptions[] = {
     {"--rsx-srv-dedup", "RSX_SRV_DEDUP", &CliOptions::rsx_srv_dedup, 1},
     {"--rsx-vtx-fast", "RSX_VTX_FAST", &CliOptions::rsx_vtx_fast, 1},
     {"--rsx-strip-ix", "RSX_STRIP_IX", &CliOptions::rsx_strip_ix, 1},
+    {"--rsx-async-pso", "RSX_ASYNC_PSO", &CliOptions::rsx_async_pso, 1},
     {"--rsx-prof", "RSX_PROF", &CliOptions::rsx_prof, 2},
     {"--rsx-speed-check", "RSX_SPEED_CHECK", &CliOptions::rsx_speed_check, INT_MAX},
 };
