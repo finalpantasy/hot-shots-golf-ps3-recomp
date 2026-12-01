@@ -104,6 +104,15 @@ WINDOW_MODES = ["windowed", "fullscreen", "hidden"]
 FPS_CHOICES = ["30 (stock)", "60", "120", "144", "165", "180", "240", "Unlocked", "Match monitor"]
 FPS_STOCK = ("30 (stock)", "Default", "30", "")
 
+# Graphics presets for weak PCs: flags added to the command line (docs/CLI.md).
+# --rsx-render-scale draws fewer pixels and stretches them to the window (patch 0079);
+# --rsx-async-pso skips a draw while its pipeline is built instead of pausing (patch 0078).
+GRAPHICS_PRESETS = {
+    "Standard": [],
+    "Low": ["--rsx-render-scale", "67", "--rsx-async-pso", "1"],
+    "Very low": ["--rsx-render-scale", "50", "--rsx-async-pso", "1"],
+}
+
 
 def fps_env(choice):
     """HSG_FPS value for a frame-rate choice, or None for the stock 30."""
@@ -179,6 +188,7 @@ DEFAULTS = {
     "tex_replace_mb": 768,    # --tex-replace-mb      (docs/CLI.md default 768)
     "tex_dump": "",           # --tex-dump <dir>      (port/cli_options.cpp, patch 0047)
     "fps": "30 (stock)",      # HSG_FPS               (patches 0058, 0074)
+    "graphics": "Standard",   # GRAPHICS_PRESETS      (patches 0078, 0079)
     "vsync": True,            # D3D12_VSYNC=0 when off (only with a rate above 30)
     "tweaks": "",             # HSG_TWEAKS=<json>     (patch 0059)
     "mute": False,            # --mute                (port/cli_options.cpp)
@@ -494,6 +504,14 @@ def validate(s, settings_file):
         if s["vsync"] and fps_effective(s) not in ("monitor",):
             warns.append("With vsync on, the rate cannot pass the display's refresh rate. "
                          "Turn vsync off for higher rates (tearing, or a VRR display).")
+    if s["graphics"] not in GRAPHICS_PRESETS:
+        errs.append("Unknown graphics preset: %s" % s["graphics"])
+    elif s["graphics"] != "Standard":
+        if fps_effective(s):
+            warns.append("The %s graphics preset saves the most at 30 FPS. %s FPS draws extra "
+                         "frames." % (s["graphics"], s["fps"]))
+        if s["tex_enable"]:
+            warns.append("HD textures use more video memory. Turn them off on a weak PC.")
     if s["tweaks"]:
         warns.append("Guest tweaks are experimental (patch 0059).")
     if s["extra_args"]:
@@ -524,6 +542,7 @@ def build_command(s, settings_file):
         argv += ["--tex-dump", _abs(base, s["tex_dump"])]     # patch 0047
     if s["mute"]:
         argv.append("--mute")                                 # port/cli_options.cpp
+    argv += GRAPHICS_PRESETS.get(s["graphics"], [])          # patches 0078, 0079
     for key, flag in PATH_FLAG.items():
         v = profile_savedata(s, settings_file) if key == "savedata" else eff_path(s, settings_file, key)
         if v:
@@ -861,6 +880,14 @@ def run_gui(settings_file):
     vs_box.grid(row=2, column=1, sticky="w", padx=4, pady=2)
     fps_note = ttk.Label(fr, text="", foreground="#b00", wraplength=520)
     fps_note.grid(row=3, column=1, sticky="w", padx=4, pady=4)
+    ttk.Label(fr, text="Graphics").grid(row=4, column=0, sticky="w", pady=2)
+    ttk.Combobox(fr, textvariable=var("graphics"), state="readonly",
+                 values=list(GRAPHICS_PRESETS)).grid(row=4, column=1, sticky="w", padx=4)
+    ttk.Label(fr, text="For weak PCs. Low draws 67% of the width and height and stretches "
+                       "the image to the window; Very low draws 50%. Both also skip a draw "
+                       "while its shader is being built, so there are fewer pauses but an "
+                       "object can be missing for a few frames.",
+              foreground="#666", wraplength=520).grid(row=5, column=1, sticky="w", padx=4)
 
     # ---- Textures
     t = tab("Textures")
