@@ -1,0 +1,1006 @@
+diff --git a/libs/network/cellHttp.c b/libs/network/cellHttp.c
+index 5dd5f64..4bd6cc7 100644
+--- a/libs/network/cellHttp.c
++++ b/libs/network/cellHttp.c
+@@ -37,6 +37,7 @@ typedef int http_socket_t;
+ #define http_closesocket close
+ #endif
+ #include "host_socket_send.h"
++#include "net_capture.h"    /* PS3_NET_CAPTURE: log requests, send nothing */
+ 
+ /* Guest-EA marshalling: the generic HLE adapter passes PPC r3.. verbatim, so
+  * pointer arguments are guest effective addresses, not host pointers. Translate
+@@ -256,7 +257,10 @@ s32 cellHttpClientSetUserAgent(CellHttpClientId clientId, const char* userAgent)
+ s32 cellHttpClientSetSslCallback(CellHttpClientId clientId, u32 callback, u32 userArg)
+ {
+     s32 error = http_check_client(clientId);
+-    if (!error) error = HTTP_CLIENT_NO_SSL;
++    /* There is no TLS here, so a title is told its client can't do SSL.
++     * Under PS3_NET_CAPTURE nothing is sent, so the callback is accepted and
++     * the title goes on to build its HTTPS request, which is logged. */
++    if (!error && !net_capture_on()) error = HTTP_CLIENT_NO_SSL;
+     printf("[cellHttp] SetSslCallback(client=%u, callback=0x%08X, arg=0x%08X) -> 0x%08X\n",
+            clientId, callback, userArg, (u32)error);
+     return error;
+@@ -628,6 +632,37 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
+     printf("[cellHttp] SendRequest(trans=%u, %s %s, bodySize=%u)\n",
+            transId, t->method, t->url, size);
+ 
++    if (net_capture_block_host("cellHttp", t->hostname)) {
++        /* PS3_NET_CAPTURE: log the whole request the title built, send nothing. */
++        static unsigned s_capture_n;
++        HttpClientSlot* cc = &s_clients[t->client];
++        FILE* outs[2] = { stdout, NULL };
++        const char* dir = getenv("PS3_NET_CAPTURE_DIR");
++        char fname[512];
++        if (dir && dir[0]) {
++            snprintf(fname, sizeof(fname), "%s/http-%u.txt", dir, ++s_capture_n);
++            outs[1] = fopen(fname, "wb");
++        }
++        for (int k = 0; k < 2; k++) {
++            FILE* f = outs[k];
++            if (!f) continue;
++            fprintf(f, "[net-capture] %s %s\n", t->method, t->url);
++            if (cc->user_agent[0]) fprintf(f, "[net-capture]   User-Agent: %s\n", cc->user_agent);
++            if (t->request_content_length_set)
++                fprintf(f, "[net-capture]   Content-Length: %llu\n", (unsigned long long)t->request_content_length);
++            for (u32 i = 0; i < t->custom_header_count; i++)
++                fprintf(f, "[net-capture]   %s: %s\n", t->custom_headers[i].name, t->custom_headers[i].value);
++            if (buf && size) {
++                fprintf(f, "[net-capture]   body (%u bytes):\n", size);
++                net_capture_dump(f, (const char*)buf, size, k ? size : 4096u);
++            }
++        }
++        if (outs[1]) fclose(outs[1]);
++        fflush(stdout);
++        if (sent) vm_write32((u32)(uintptr_t)sent, 0);
++        return CELL_HTTP_ERROR_CONNECTION_FAILED;
++    }
++
+     /* Close any previously open socket (re-send scenario) */
+     http_close_slot_socket(t);
+ 
+diff --git a/libs/network/cellHttpUtil.c b/libs/network/cellHttpUtil.c
+index e748c82..9295eb5 100644
+--- a/libs/network/cellHttpUtil.c
++++ b/libs/network/cellHttpUtil.c
+@@ -38,128 +38,119 @@ static int is_unreserved(u8 c)
+  * URL parsing
+  * -----------------------------------------------------------------------*/
+ 
++/* The guest's CellHttpUri is five big-endian string EAs into the caller's
++ * pool (scheme, hostname, username, password, path), the port and four
++ * reserved bytes: 28 bytes, the layout cellHttpCreateTransaction reads.
++ * Titles call this twice: first with no uri or pool to learn the pool size
++ * (*required), then to fill it. The path keeps the query, since the
++ * structure has no field of its own for it, and defaults to "/". */
++#define HTTP_URI_GUEST_SIZE 28u
++
++typedef struct { const char* p; u32 n; } http_span;
++
+ s32 cellHttpUtilParseUri(CellHttpUtilUri* uri, const char* url,
+                           void* pool, u32 poolSize, u32* required)
+ {
+-    (void)pool;
+-    (void)poolSize;
+-    (void)required;
++    const u32 uri_ea = (u32)(uintptr_t)uri;
++    const u32 pool_ea = (u32)(uintptr_t)pool;
++    const u32 req_ea = (u32)(uintptr_t)required;
+ 
+-    if (!uri || !url)
+-        return (s32)CELL_HTTP_UTIL_ERROR_INVALID_PARAM;
++    if (!url)
++        return (s32)CELL_HTTP_UTIL_ERROR_NO_STRING;
++    if ((!uri_ea || !pool_ea) && !req_ea)
++        return (s32)CELL_HTTP_UTIL_ERROR_NO_BUFFER;
+ 
+-    /* CellHttpUtilUri is seven char arrays and a trailing u32: the guest
+-     * layout is identical to ours, so the strings can be written straight
+-     * through the translated pointer and only `port` needs a byte swap.
+-     * It is parsed into a local and stored once at the end. */
+-    u32 uri_ea = (u32)(uintptr_t)uri;
++    const char* s = GUEST_PTR(url, const char*);
++    const char* end = s + strlen(s);
++    http_span scheme = {s, 0}, host = {s, 0}, user = {s, 0}, pass = {s, 0}, path = {"/", 1};
+     u32 port = 0;
+-    uri = GUEST_PTR(uri, CellHttpUtilUri*);
+-    url = GUEST_PTR(url, const char*);
+-
+-    memset(uri, 0, sizeof(CellHttpUtilUri));
+-    port = 0;
+-
+-    const char* p = url;
+-
+-    /* Scheme (http, https, etc.) */
+-    const char* colon = strstr(p, "://");
+-    if (colon) {
+-        u32 scheme_len = (u32)(colon - p);
+-        if (scheme_len >= sizeof(uri->scheme))
+-            scheme_len = sizeof(uri->scheme) - 1;
+-        memcpy(uri->scheme, p, scheme_len);
+-        uri->scheme[scheme_len] = '\0';
+-        p = colon + 3;
+-    }
+ 
+-    /* User info (user:pass@) */
+-    const char* at = strchr(p, '@');
+-    const char* slash = strchr(p, '/');
+-    if (at && (!slash || at < slash)) {
+-        const char* user_colon = strchr(p, ':');
+-        if (user_colon && user_colon < at) {
+-            u32 ulen = (u32)(user_colon - p);
+-            if (ulen >= sizeof(uri->username)) ulen = sizeof(uri->username) - 1;
+-            memcpy(uri->username, p, ulen);
+-
+-            u32 plen = (u32)(at - user_colon - 1);
+-            if (plen >= sizeof(uri->password)) plen = sizeof(uri->password) - 1;
+-            memcpy(uri->password, user_colon + 1, plen);
+-        } else {
+-            u32 ulen = (u32)(at - p);
+-            if (ulen >= sizeof(uri->username)) ulen = sizeof(uri->username) - 1;
+-            memcpy(uri->username, p, ulen);
+-        }
+-        p = at + 1;
++    const char* p = s;
++    const char* sep = strstr(s, "://");
++    if (!sep || sep == s) {
++        printf("[cellHttpUtil] ParseUri(\"%.200s\") -> INVALID_URI (no scheme)\n", s);
++        return (s32)CELL_HTTP_UTIL_ERROR_INVALID_URI;
+     }
+-
+-    /* Hostname and port */
+-    const char* host_end = p;
+-    while (*host_end && *host_end != '/' && *host_end != '?' && *host_end != '#')
+-        host_end++;
+-
+-    /* Check for port */
+-    const char* port_colon = NULL;
+-    for (const char* c = p; c < host_end; c++) {
+-        if (*c == ':') port_colon = c;
++    scheme.n = (u32)(sep - s);
++    p = sep + 3;
++
++    /* Authority: [user[:pass]@]host[:port], up to the path, query or fragment. */
++    const char* auth_end = p;
++    while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#')
++        auth_end++;
++    const char* at = NULL;
++    for (const char* c = p; c < auth_end; c++)
++        if (*c == '@') at = c;
++    if (at) {
++        const char* uc = memchr(p, ':', (size_t)(at - p));
++        user.p = p;
++        user.n = (u32)((uc ? uc : at) - p);
++        if (uc) { pass.p = uc + 1; pass.n = (u32)(at - uc - 1); }
++        p = at + 1;
+     }
+-
+-    if (port_colon) {
+-        u32 hlen = (u32)(port_colon - p);
+-        if (hlen >= sizeof(uri->hostname)) hlen = sizeof(uri->hostname) - 1;
+-        memcpy(uri->hostname, p, hlen);
+-
+-        port = 0;
+-        for (const char* c = port_colon + 1; c < host_end; c++)
+-            port = port * 10 + (*c - '0');
+-    } else {
+-        u32 hlen = (u32)(host_end - p);
+-        if (hlen >= sizeof(uri->hostname)) hlen = sizeof(uri->hostname) - 1;
+-        memcpy(uri->hostname, p, hlen);
+-
+-        /* Default ports */
+-        if (strcmp(uri->scheme, "https") == 0)
+-            port = 443;
+-        else if (strcmp(uri->scheme, "http") == 0)
+-            port = 80;
++    const char* pc = NULL;
++    for (const char* c = p; c < auth_end; c++)
++        if (*c == ':') pc = c;
++    host.p = p;
++    host.n = (u32)((pc ? pc : auth_end) - p);
++    if (host.n == 0) {
++        printf("[cellHttpUtil] ParseUri(\"%.200s\") -> INVALID_URI (no host)\n", s);
++        return (s32)CELL_HTTP_UTIL_ERROR_INVALID_URI;
+     }
+-
+-    p = host_end;
+-
+-    /* Path */
+-    if (*p == '/') {
+-        const char* path_end = p;
+-        while (*path_end && *path_end != '?' && *path_end != '#')
+-            path_end++;
+-        u32 plen = (u32)(path_end - p);
+-        if (plen >= sizeof(uri->path)) plen = sizeof(uri->path) - 1;
+-        memcpy(uri->path, p, plen);
+-        p = path_end;
++    if (pc && pc + 1 < auth_end) {
++        for (const char* c = pc + 1; c < auth_end; c++) {
++            if (*c < '0' || *c > '9' || port > 6553) {
++                printf("[cellHttpUtil] ParseUri(\"%.200s\") -> INVALID_URI (port)\n", s);
++                return (s32)CELL_HTTP_UTIL_ERROR_INVALID_URI;
++            }
++            port = port * 10 + (u32)(*c - '0');
++        }
++    } else if (scheme.n == 5 && strncmp(scheme.p, "https", 5) == 0) {
++        port = 443;
+     } else {
+-        strcpy(uri->path, "/");
++        port = 80;
+     }
+ 
+-    /* Query */
+-    if (*p == '?') {
+-        p++;
+-        const char* q_end = strchr(p, '#');
+-        if (!q_end) q_end = p + strlen(p);
+-        u32 qlen = (u32)(q_end - p);
+-        if (qlen >= sizeof(uri->query)) qlen = sizeof(uri->query) - 1;
+-        memcpy(uri->query, p, qlen);
+-        p = q_end;
++    /* Path with its query; the fragment is dropped. */
++    const char* path_end = memchr(auth_end, '#', (size_t)(end - auth_end));
++    if (!path_end) path_end = end;
++    int path_slash = 0;   /* "host?query": the path is "/" and the query */
++    if (path_end > auth_end) {
++        path_slash = *auth_end != '/';
++        path.p = auth_end;
++        path.n = (u32)(path_end - auth_end) + (u32)path_slash;
+     }
+ 
+-    /* Fragment */
+-    if (*p == '#') {
+-        p++;
+-        u32 flen = (u32)strlen(p);
+-        if (flen >= sizeof(uri->fragment)) flen = sizeof(uri->fragment) - 1;
+-        memcpy(uri->fragment, p, flen);
++    const http_span* f[5] = {&scheme, &host, &user, &pass, &path};
++    u32 total = 0;
++    for (int i = 0; i < 5; i++) total += f[i]->n + 1;
++
++    printf("[cellHttpUtil] ParseUri(\"%.300s\") -> scheme=%.*s host=%.*s port=%u path=%.*s (pool %u, needs %u)\n",
++           s, (int)scheme.n, scheme.p, (int)host.n, host.p, port,
++           (int)(path.n > 200 ? 200 : path.n) - path_slash, path.p, poolSize, total);
++
++    if (req_ea)
++        vm_write32(req_ea, total);
++    if (!uri_ea || !pool_ea)
++        return CELL_OK;
++    if (poolSize < total)
++        return (s32)CELL_HTTP_UTIL_ERROR_NO_MEMORY;
++
++    u32 off = 0;
++    for (int i = 0; i < 5; i++) {
++        char* dst = (char*)vm_base + pool_ea + off;
++        if (i == 4 && path_slash) {
++            dst[0] = '/';
++            memcpy(dst + 1, path.p, path.n - 1);
++        } else {
++            memcpy(dst, f[i]->p, f[i]->n);
++        }
++        dst[f[i]->n] = '\0';
++        vm_write32(uri_ea + 4u * (u32)i, pool_ea + off);
++        off += f[i]->n + 1;
+     }
+-
+-    vm_write32(uri_ea + (u32)offsetof(CellHttpUtilUri, port), port);
++    vm_write32(uri_ea + 20, port);
++    vm_write32(uri_ea + 24, 0);
+     return CELL_OK;
+ }
+ 
+diff --git a/libs/network/cellHttpUtil.h b/libs/network/cellHttpUtil.h
+index 72e6602..d0f2f5a 100644
+--- a/libs/network/cellHttpUtil.h
++++ b/libs/network/cellHttpUtil.h
+@@ -18,10 +18,20 @@ extern "C" {
+ /* ---------------------------------------------------------------------------
+  * Error codes
+  * -----------------------------------------------------------------------*/
+-#define CELL_HTTP_UTIL_ERROR_INVALID_PARAM  0x80711001
+-#define CELL_HTTP_UTIL_ERROR_NO_MEMORY      0x80711002
+-#define CELL_HTTP_UTIL_ERROR_NO_BUFFER      0x80711003
+-#define CELL_HTTP_UTIL_ERROR_PARSE_FAILED   0x80711004
++/* The SDK's values (as RPCS3 has them). */
++#define CELL_HTTP_UTIL_ERROR_NO_MEMORY         0x80711001
++#define CELL_HTTP_UTIL_ERROR_NO_BUFFER         0x80711002
++#define CELL_HTTP_UTIL_ERROR_NO_STRING         0x80711003
++#define CELL_HTTP_UTIL_ERROR_INSUFFICIENT      0x80711004
++#define CELL_HTTP_UTIL_ERROR_INVALID_URI       0x80711005
++#define CELL_HTTP_UTIL_ERROR_INVALID_HEADER    0x80711006
++#define CELL_HTTP_UTIL_ERROR_INVALID_REQUEST   0x80711007
++#define CELL_HTTP_UTIL_ERROR_INVALID_RESPONSE  0x80711008
++#define CELL_HTTP_UTIL_ERROR_INVALID_LENGTH    0x80711009
++#define CELL_HTTP_UTIL_ERROR_INVALID_CHARACTER 0x8071100A
++/* This file's older names for the helpers below. */
++#define CELL_HTTP_UTIL_ERROR_INVALID_PARAM     CELL_HTTP_UTIL_ERROR_NO_STRING
++#define CELL_HTTP_UTIL_ERROR_PARSE_FAILED      CELL_HTTP_UTIL_ERROR_INVALID_URI
+ 
+ /* ---------------------------------------------------------------------------
+  * Types
+diff --git a/libs/network/cellNet.c b/libs/network/cellNet.c
+index e02bd24..8802fb9 100644
+--- a/libs/network/cellNet.c
++++ b/libs/network/cellNet.c
+@@ -9,6 +9,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_write*: guest EA -> host, byte-swapped */
++#include "net_capture.h"    /* PS3_NET_CAPTURE: no DNS */
+ 
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+@@ -119,6 +120,11 @@ s32 cellNetResolverStartAsynDNS(u32 resolver_id, const char* hostname,
+     if (!hostname || !addr)
+         return (s32)CELL_NET_ERROR_INVALID_ARG;
+ 
++    if (net_capture_block_host("cellNet ResolverStartAsynDNS", hostname)) {
++        s_resolvers[resolver_id].done = 1;
++        return (s32)CELL_NET_ERROR_INVALID_ARG;
++    }
++
+     /* Synchronous DNS lookup using host resolver */
+     struct addrinfo hints, *result = NULL;
+     memset(&hints, 0, sizeof(hints));
+diff --git a/libs/network/net_capture.h b/libs/network/net_capture.h
+new file mode 100644
+index 0000000..dd69dbb
+--- /dev/null
++++ b/libs/network/net_capture.h
+@@ -0,0 +1,92 @@
++/* PS3_NET_CAPTURE=1: record what a title asks the network for, and stop it
++ * at the edge of the PC. A host name is never resolved, so no DNS query
++ * leaves the machine. An HTTP request is logged in full and not sent, and a
++ * socket connect or datagram to a public address is logged and refused.
++ * Loopback, private (10/8, 172.16/12, 192.168/16, 169.254/16), multicast
++ * and "localhost" still work, so a local psnr server, LAN peers and UPnP
++ * discovery are unaffected.
++ *
++ * For finding out what a shut-down online service expected (host, URL,
++ * headers, body) without contacting it. PS3_NET_CAPTURE_DIR=<dir> also
++ * writes each blocked HTTP request, headers and body, to
++ * <dir>/http-<n>.txt. */
++#ifndef PS3_NET_CAPTURE_H
++#define PS3_NET_CAPTURE_H
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++
++static inline int net_capture_on(void)
++{
++    const char* e = getenv("PS3_NET_CAPTURE");
++    return e && e[0] == '1';
++}
++
++/* a.b.c.d with each part 0..255 -> 1 and the four bytes, else 0. */
++static inline int net_capture_ipv4(const char* s, uint8_t ip[4])
++{
++    unsigned v[4];
++    char tail;
++    if (!s || sscanf(s, "%u.%u.%u.%u%c", &v[0], &v[1], &v[2], &v[3], &tail) != 4) return 0;
++    for (int i = 0; i < 4; i++) {
++        if (v[i] > 255) return 0;
++        ip[i] = (uint8_t)v[i];
++    }
++    return 1;
++}
++
++static inline int net_capture_local_ip(const uint8_t ip[4])
++{
++    return ip[0] == 127 || ip[0] == 10 || ip[0] == 0 ||
++           (ip[0] == 172 && (ip[1] & 0xF0) == 16) ||
++           (ip[0] == 192 && ip[1] == 168) ||
++           (ip[0] == 169 && ip[1] == 254) ||
++           ip[0] >= 224;   /* multicast and broadcast stay on the LAN */
++}
++
++static inline int net_capture_local_host(const char* host)
++{
++    uint8_t ip[4];
++    if (!host) return 1;
++    if (strcmp(host, "localhost") == 0) return 1;
++    return net_capture_ipv4(host, ip) && net_capture_local_ip(ip);
++}
++
++/* 1 = capture is on and `host` would leave the PC: the caller must not
++ * resolve or contact it. */
++static inline int net_capture_block_host(const char* who, const char* host)
++{
++    if (!net_capture_on() || net_capture_local_host(host)) return 0;
++    printf("[net-capture] %s('%s'): blocked, not resolved, nothing sent\n", who, host);
++    fflush(stdout);
++    return 1;
++}
++
++/* The same for an address already in network byte order. */
++static inline int net_capture_block_ip(const char* who, const uint8_t ip[4], unsigned port, unsigned len)
++{
++    if (!net_capture_on() || net_capture_local_ip(ip)) return 0;
++    printf("[net-capture] %s(%u.%u.%u.%u:%u, %u bytes): blocked, nothing sent\n",
++           who, ip[0], ip[1], ip[2], ip[3], port, len);
++    fflush(stdout);
++    return 1;
++}
++
++/* Print `len` bytes as text, escaping what isn't printable, at most `max`. */
++static inline void net_capture_dump(FILE* f, const char* data, unsigned len, unsigned max)
++{
++    unsigned n = len < max ? len : max;
++    for (unsigned i = 0; i < n; i++) {
++        unsigned char c = (unsigned char)data[i];
++        if (c == '\n') fputs("\\n\n", f);
++        else if (c == '\r') fputs("\\r", f);
++        else if (c >= 0x20 && c < 0x7F) fputc(c, f);
++        else fprintf(f, "\\x%02X", c);
++    }
++    if (n < len) fprintf(f, "...[%u more bytes]", len - n);
++    fputc('\n', f);
++}
++
++#endif
+diff --git a/libs/network/sceNp.c b/libs/network/sceNp.c
+index 4b65744..d81f34d 100644
+--- a/libs/network/sceNp.c
++++ b/libs/network/sceNp.c
+@@ -13,6 +13,7 @@
+ #include <time.h>
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_write*: guest EA -> host, byte-swapped */
+ #include "np_psnr.h"
++static int np_local_ticket_issued(void);   /* below, with the ticket */
+ #include "../system/cellSysutil.h"
+ #include "../filesystem/edat.h"
+ 
+@@ -134,7 +135,27 @@ s32 sceNpManagerGetEntitlementById(const char* entitlementId, void* entitlement)
+ {
+     if (!s_np_initialized) return (s32)SCE_NP_ERROR_NOT_INITIALIZED;
+     if (!entitlementId || !entitlement) return (s32)SCE_NP_ERROR_INVALID_ARGUMENT;
+-    return (s32)SCE_NP_ERROR_ID_NOT_FOUND;
++    const u32 id_ea = (u32)(uintptr_t)entitlementId, out = (u32)(uintptr_t)entitlement;
++    char id[33] = { 0 };
++    memcpy(id, vm_base + id_ea, 32);
++    /* Entitlements come with the ticket. Signed in to psnr with a local
++     * ticket, the stand-in account owns the one asked for (Hot Shots Golf
++     * asks for its online play ticket, which update 1.02 installs, before it
++     * opens the lobby). SceNpEntitlement: id[32], created and expiry dates
++     * (CellRtcTick, 0 = never), type, remaining and consumed counts. */
++    if (!np_psnr_enabled() || !np_local_ticket_issued()) {
++        printf("[sceNp] ManagerGetEntitlementById(\"%s\") -> not found\n", id);
++        return (s32)SCE_NP_ERROR_ID_NOT_FOUND;
++    }
++    memset(vm_base + out, 0, 64);
++    memcpy(vm_base + out, vm_base + id_ea, 32);
++    vm_write64(out + 32, ((u64)time(NULL) - 86400ull + 62135596800ull) * 1000000ull);
++    vm_write64(out + 40, 0);
++    vm_write32(out + 48, 0);   /* non-consumable */
++    vm_write32(out + 52, 0);
++    vm_write32(out + 56, 0);
++    printf("[sceNp] ManagerGetEntitlementById(\"%s\") -> granted (local ticket)\n", id);
++    return CELL_OK;
+ }
+ 
+ #define NP_MENU_NOT_INITIALIZED ((s32)0x80023b02)
+@@ -397,49 +418,185 @@ s32 sceNpManagerGetChatRestrictionFlag(s32* isRestricted)
+  * written: a title that requested a ticket waited for a GOT_TICKET event
+  * that never came, and one that read the region or the time used whatever
+  * was in its buffer. Checks and offline answers as RPCS3's sceNp.cpp:
+- * without a psnr server the manager is OFFLINE and so are these. Signed in
+- * to psnr, which issues no tickets, a request gets a failed GOT_TICKET at
+- * once and there is never a ticket to read; the region is the fake
+- * account's (US, English) and the time is the host's. */
++ * without a psnr server the manager is OFFLINE and so are these.
++ *
++ * Signed in to psnr, a request gets a local stand-in ticket at once. psnr
++ * issues no tickets, and a title that gets a failed GOT_TICKET stops there
++ * (Hot Shots Golf: "Connection to server failed [S-711001]" on Enter Lobby).
++ * The ticket is built here in the 2.1 layout RPCN uses (and RPCS3 reads):
++ * version 0x21010000, then a body section of typed fields (serial, issuer,
++ * issued and expiry times, account id, online id, region, domain, service
++ * id, status, the request's cookie) and a footer section with a cipher id
++ * and a signature. The signature is zeros: nothing here can sign as Sony,
++ * so a server that checks it refuses the ticket; a stand-in server can
++ * read the fields. The account id is a hash of the online id, so it is the
++ * same every run. The region is the fake account's (US, English) and the
++ * time is the host's. */
+ #define SCE_NP_COOKIE_MAX_SIZE 1024
+ #define SCE_NP_TICKET_PARAM_SERIAL_ID   0
+ #define SCE_NP_TICKET_PARAM_SUBJECT_DOB 11
++#define NP_TICKET_MAX 2048
++
++enum { TK_EMPTY = 0, TK_U32 = 1, TK_U64 = 2, TK_STR = 4, TK_TIME = 7, TK_BIN = 8 };
++
++static u8  s_ticket[NP_TICKET_MAX];
++static u32 s_ticket_len;
++static int np_local_ticket_issued(void) { return s_ticket_len != 0; }
++static u8  s_ticket_serial[20], s_ticket_online_id[32], s_ticket_service[24];
++static u64 s_ticket_issued, s_ticket_expires, s_ticket_account;
++
++static u32 tk_hdr(u8* p, u32 o, u16 type, u16 len)
++{
++    p[o] = (u8)(type >> 8); p[o + 1] = (u8)type; p[o + 2] = (u8)(len >> 8); p[o + 3] = (u8)len;
++    return o + 4;
++}
++static u32 tk_bytes(u8* p, u32 o, u16 type, const void* d, u16 len)
++{
++    o = tk_hdr(p, o, type, len);
++    if (len) memcpy(p + o, d, len);
++    return o + len;
++}
++static u32 tk_u32(u8* p, u32 o, u32 v)
++{
++    const u8 b[4] = { (u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v };
++    return tk_bytes(p, o, TK_U32, b, 4);
++}
++static u32 tk_u64(u8* p, u32 o, u16 type, u64 v)
++{
++    u8 b[8];
++    for (int i = 0; i < 8; i++) b[i] = (u8)(v >> (56 - 8 * i));
++    return tk_bytes(p, o, type, b, 8);
++}
++
++/* FNV-1a of the online id, top bit clear: a stable stand-in account id. */
++static u64 np_local_account_id(const char* onlineId)
++{
++    u64 h = 0xcbf29ce484222325ull;
++    for (const char* c = onlineId; *c; c++) { h ^= (u8)*c; h *= 0x100000001b3ull; }
++    return (h & 0x7FFFFFFFFFFFFFFFull) | 1;
++}
++
++/* Builds the ticket into s_ticket; returns its size. */
++static u32 np_build_local_ticket(const char* serviceId, const u8* cookie, u32 cookieSize)
++{
++    static u32 s_serial_n;
++    static const u8 sig[56];
++    u8 body[NP_TICKET_MAX - 128];
++    u8 foot[80];
++    u32 b = 0, f = 0, o = 8;
++    const char* oid = np_psnr_online_id();
++
++    s_ticket_issued  = (u64)time(NULL) * 1000ull;
++    s_ticket_expires = s_ticket_issued + 24ull * 3600ull * 1000ull;
++    s_ticket_account = np_local_account_id(oid);
++    memset(s_ticket_serial, 0, sizeof(s_ticket_serial));
++    snprintf((char*)s_ticket_serial, sizeof(s_ticket_serial), "LOCAL%u", ++s_serial_n);
++    memset(s_ticket_online_id, 0, sizeof(s_ticket_online_id));
++    strncpy((char*)s_ticket_online_id, oid, 16);
++    memset(s_ticket_service, 0, sizeof(s_ticket_service));
++    if (serviceId) strncpy((char*)s_ticket_service, serviceId, sizeof(s_ticket_service) - 1);
+ 
++    b = tk_bytes(body, b, TK_BIN, s_ticket_serial, 20);
++    b = tk_u32(body, b, 0x00000100u);                      /* issuer id */
++    b = tk_u64(body, b, TK_TIME, s_ticket_issued);
++    b = tk_u64(body, b, TK_TIME, s_ticket_expires);
++    b = tk_u64(body, b, TK_U64, s_ticket_account);
++    b = tk_bytes(body, b, TK_STR, s_ticket_online_id, 32);
++    b = tk_bytes(body, b, TK_BIN, "us\0\0", 4);           /* region */
++    b = tk_bytes(body, b, TK_STR, "un\0\0", 4);           /* domain */
++    b = tk_bytes(body, b, TK_BIN, s_ticket_service, 24);
++    b = tk_u32(body, b, 0);                                /* status */
++    if (cookie && cookieSize) b = tk_bytes(body, b, TK_BIN, cookie, (u16)cookieSize);
++    else                      b = tk_hdr(body, b, TK_EMPTY, 0);
++    b = tk_hdr(body, b, TK_EMPTY, 0);
++    b = tk_hdr(body, b, TK_EMPTY, 0);
++
++    f = tk_bytes(foot, f, TK_BIN, "LOCL", 4);              /* cipher id */
++    f = tk_bytes(foot, f, TK_BIN, sig, sizeof(sig));
++
++    o = tk_hdr(s_ticket, o, 0x3000, (u16)b); memcpy(s_ticket + o, body, b); o += b;
++    o = tk_hdr(s_ticket, o, 0x3002, (u16)f); memcpy(s_ticket + o, foot, f); o += f;
++    s_ticket[0] = 0x21; s_ticket[1] = 0x01; s_ticket[2] = 0; s_ticket[3] = 0;
++    s_ticket[4] = (u8)((o - 8) >> 24); s_ticket[5] = (u8)((o - 8) >> 16);
++    s_ticket[6] = (u8)((o - 8) >> 8);  s_ticket[7] = (u8)(o - 8);
++    s_ticket_len = o;
++    return o;
++}
++
++int hsg_tus_local_on(void);   /* sceNpTus.c, HSG local TUS (patch 0077) */
+ s32 sceNpManagerRequestTicket2(u32 npId, u32 version, u32 serviceId, u32 cookie,
+                                u32 cookieSize, u32 entitlementId, u32 consumedCount)
+ {
+-    (void)version; (void)cookie; (void)entitlementId; (void)consumedCount;
++    (void)version; (void)consumedCount;
+     if (!s_np_initialized) return SCE_NP_ERROR_NOT_INITIALIZED;
+     if (!npId || !serviceId || cookieSize > SCE_NP_COOKIE_MAX_SIZE)
+         return SCE_NP_AUTH_EINVALID_ARGUMENT;
++    /* HSG local TUS (patch 0077, Hot Shots Golf JP 1.27 capsule machine): with the local
++     * TUS on, a consumable-entitlement request (a capsule ticket used) succeeds with no
++     * callback; port/hsg_jp127_capsule.cpp completes it from its ticket store. */
++    if (hsg_tus_local_on() && entitlementId) {
++        printf("[sceNp] ManagerRequestTicket2(consume %u) -> local ticket\n", consumedCount);
++        return CELL_OK;
++    }
+     if (!np_psnr_enabled()) {
+         printf("[sceNp] ManagerRequestTicket2() -> OFFLINE\n");
+         return SCE_NP_ERROR_OFFLINE;
+     }
++    char svc[25] = { 0 };
++    memcpy(svc, vm_base + serviceId, 24);
++    const u32 size = np_build_local_ticket(svc, cookie ? vm_base + cookie : NULL, cookie ? cookieSize : 0);
+     if (s_npmgr_cb) {
+-        const u64 args[8] = { SCE_NP_MANAGER_EVENT_GOT_TICKET, (u64)(u32)SCE_NP_ERROR_INVALID_STATE,
++        const u64 args[8] = { SCE_NP_MANAGER_EVENT_GOT_TICKET, size,
+                               (u64)(u32)(uintptr_t)s_npmgr_cb_arg, 0, 0, 0, 0, 0 };
+         cellSysutilQueueGuestCallbackArgs((u32)(uintptr_t)s_npmgr_cb, args);
+     }
+-    printf("[sceNp] ManagerRequestTicket2() -> GOT_TICKET failed (psnr issues no tickets)\n");
++    printf("[sceNp] ManagerRequestTicket2(service=\"%s\", cookie %u bytes, entitlement=0x%08X) "
++           "-> local ticket, %u bytes, account %llu\n", svc, cookie ? cookieSize : 0, entitlementId,
++           size, (unsigned long long)s_ticket_account);
+     return CELL_OK;
+ }
+ 
++/* buffer 0: *bufferSize gets the ticket's size. Otherwise up to
++ * *bufferSize bytes are copied and *bufferSize gets the count. */
+ s32 sceNpManagerGetTicket(u32 buffer, u32 bufferSize)
+ {
+-    (void)buffer;
+     if (!s_np_initialized) return SCE_NP_ERROR_NOT_INITIALIZED;
+     if (!bufferSize) return SCE_NP_ERROR_INVALID_ARGUMENT;
+-    vm_write32(bufferSize, 0);   /* no ticket: nothing to copy */
++    if (!s_ticket_len) { vm_write32(bufferSize, 0); return CELL_OK; }   /* none issued */
++    if (!buffer) { vm_write32(bufferSize, s_ticket_len); return CELL_OK; }
++    u32 n = vm_read32(bufferSize);
++    if (n > s_ticket_len) n = s_ticket_len;
++    memcpy(vm_base + buffer, s_ticket, n);
++    vm_write32(bufferSize, n);
++    printf("[sceNp] ManagerGetTicket() -> %u of %u bytes\n", n, s_ticket_len);
+     return CELL_OK;
+ }
+ 
++/* SceNpTicketParam is a 256-byte union: numbers are written big-endian at
++ * its start, strings and binaries as bytes, the birth date as SceNpDate. */
+ s32 sceNpManagerGetTicketParam(s32 paramId, u32 param)
+ {
+     if (!s_np_initialized) return SCE_NP_ERROR_NOT_INITIALIZED;
+     if (!param || paramId < SCE_NP_TICKET_PARAM_SERIAL_ID || paramId > SCE_NP_TICKET_PARAM_SUBJECT_DOB)
+         return SCE_NP_ERROR_INVALID_ARGUMENT;
+-    return SCE_NP_ERROR_INVALID_STATE;   /* no ticket was ever issued */
++    if (!s_ticket_len) return SCE_NP_ERROR_INVALID_STATE;   /* no ticket was ever issued */
++    memset(vm_base + param, 0, 256);
++    switch (paramId) {
++    case 0:  memcpy(vm_base + param, s_ticket_serial, 20); break;
++    case 1:  vm_write32(param, 0x00000100u); break;
++    case 2:  vm_write64(param, s_ticket_issued); break;
++    case 3:  vm_write64(param, s_ticket_expires); break;
++    case 4:  vm_write64(param, s_ticket_account); break;
++    case 5:  memcpy(vm_base + param, s_ticket_online_id, 32); break;
++    case 6:  memcpy(vm_base + param, "us\0\0", 4); break;
++    case 7:  memcpy(vm_base + param, "un\0\0", 4); break;
++    case 8:  memcpy(vm_base + param, s_ticket_service, 24); break;
++    case 9:  vm_write32(param, 0); break;
++    case 10: vm_write64(param, 0); break;                        /* status duration */
++    default: vm_write16(param, 1980); vm_write8(param + 2, 1); vm_write8(param + 3, 1); break;
++    }
++    printf("[sceNp] ManagerGetTicketParam(%d)\n", paramId);
++    return CELL_OK;
+ }
+ 
+ s32 sceNpManagerGetAccountRegion(u32 countryCode, u32 language)
+diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
+index 87595f3..f6ba496 100644
+--- a/libs/network/sysNet.c
++++ b/libs/network/sysNet.c
+@@ -52,6 +52,7 @@
+ #include "../../runtime/ppu/ppu_memory.h"
+ #include "../../include/ps3emu/nid.h"
+ #include "np_psnr.h"   /* np_psnr_p2p_port, NAT traversal on the P2P socket */
++#include "net_capture.h"    /* PS3_NET_CAPTURE: no DNS, no public traffic */
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -523,6 +524,8 @@ int32_t sys_net_bnet_connect(int32_t s, const sys_net_sockaddr* addr, uint32_t a
+ 
+     char ip[16];
+     printf("[sys_net] connect(%d, %s:%u)\n", s, ip_str(&a.sin_addr, ip), ntohs(a.sin_port));
++    if (net_capture_block_ip("sys_net connect", (const uint8_t*)&a.sin_addr, ntohs(a.sin_port), 0))
++        return fail(SYS_NET_ECONNREFUSED);
+     if (s_sockets[s].p2p && s_sockets[s].stream) {
+         /* A peer that can't take a direct connection (behind its router):
+          * the stream goes through psnr's relay, and its socket replaces
+@@ -619,6 +622,8 @@ int32_t sys_net_bnet_sendto(int32_t s, const void* buf, uint32_t len, int32_t fl
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+     if (!to) return sys_net_bnet_send(s, buf, len, flags);   /* connected socket */
+     if (read_sockaddr(EA(to), &a)) return fail(SYS_NET_EINVAL);
++    if (net_capture_block_ip("sys_net sendto", (const uint8_t*)&a.sin_addr, ntohs(a.sin_port), len))
++        return (int32_t)len;   /* dropped, as a datagram to a dead host would be */
+     if (s_sockets[s].p2p && np_psnr_p2p_route(GUEST_PTR(EA(buf), const char*), len,
+                                              (const uint8_t*)&a.sin_addr, ntohs(a.sin_port)))
+         return (int32_t)len;   /* went through psnr's relay */
+@@ -989,6 +994,10 @@ uint32_t sys_net_bnet_gethostbyname(const char* name)
+     uint32_t h = scratch(&s_hostent_ea, HOSTENT_SCRATCH);
+     struct addrinfo hints, *res = NULL;
+     if (!host || !h) return 0;
++    if (net_capture_block_host("sys_net gethostbyname", host)) {
++        if (scratch(&s_h_errno_ea, 4)) vm_write32(s_h_errno_ea, SYS_NET_HOST_NOT_FOUND);
++        return 0;
++    }
+ 
+     memset(&hints, 0, sizeof(hints));
+     hints.ai_family = AF_INET;
+diff --git a/libs/network/tests/test_http_util_parse_uri.c b/libs/network/tests/test_http_util_parse_uri.c
+new file mode 100644
+index 0000000..bf57501
+--- /dev/null
++++ b/libs/network/tests/test_http_util_parse_uri.c
+@@ -0,0 +1,83 @@
++/* cellHttpUtilParseUri (cellHttpUtil.c) fills the guest's CellHttpUri:
++ * five 4-byte string EAs into the caller's pool (scheme, hostname,
++ * username, password, path), then the port. Titles first ask for the pool
++ * size with no uri or pool; that call used to answer 0x80711001, which
++ * Hot Shots Golf shows as error S-711001 on Enter Lobby.
++ *
++ * cc -std=gnu17 -I include libs/network/tests/test_http_util_parse_uri.c
++ * (tools/test_http_util_parse_uri.py builds and runs it.)
++ */
++#include "../cellHttpUtil.c"
++#include <assert.h>
++#include <stdlib.h>
++uint8_t* vm_base;
++uint32_t ppu_vm_size;
++int g_resv_store_active;
++uint32_t g_ww_lo, g_ww_hi;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
++int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
++void spu_coh_notify_write(uint32_t a) { (void)a; }
++void spu_lockline_lock(void) {}
++void spu_lockline_unlock(void) {}
++
++#define URL  0x1000u
++#define URI  0x2000u
++#define REQ  0x2100u
++#define POOL 0x3000u
++
++static const char* field(int i) { return (const char*)vm_base + vm_read32(URI + 4u * (u32)i); }
++static s32 parse(const char* url, u32 uri, u32 pool, u32 size, u32 req)
++{
++    strcpy((char*)vm_base + URL, url);
++    return cellHttpUtilParseUri((CellHttpUtilUri*)(uintptr_t)uri, (const char*)(uintptr_t)URL,
++                                (void*)(uintptr_t)pool, size, (u32*)(uintptr_t)req);
++}
++
++int main(void)
++{
++    vm_base = calloc(1, 65536);
++    assert(vm_base);
++    const char* u = "https://cmnap.scej-online.jp:18443/hsg6ps3/ss.info";
++
++    /* Size query: no uri, no pool. */
++    assert(parse(u, 0, 0, 0, REQ) == CELL_OK);
++    const u32 need = vm_read32(REQ);
++    assert(need == 6 + 21 + 1 + 1 + 17);
++    /* Nowhere to put anything. */
++    assert((u32)parse(u, 0, 0, 0, 0) == CELL_HTTP_UTIL_ERROR_NO_BUFFER);
++    assert((u32)cellHttpUtilParseUri((CellHttpUtilUri*)(uintptr_t)URI, NULL, (void*)(uintptr_t)POOL, 512, NULL)
++           == CELL_HTTP_UTIL_ERROR_NO_STRING);
++    /* A pool too small. */
++    assert((u32)parse(u, URI, POOL, need - 1, REQ) == CELL_HTTP_UTIL_ERROR_NO_MEMORY);
++
++    /* Filled: the strings sit in the pool, the port is big-endian at +20,
++     * and nothing past the 28-byte structure is touched. */
++    memset(vm_base + URI, 0xAB, 64);
++    assert(parse(u, URI, POOL, need, 0) == CELL_OK);
++    assert(strcmp(field(0), "https") == 0);
++    assert(strcmp(field(1), "cmnap.scej-online.jp") == 0);
++    assert(strcmp(field(2), "") == 0 && strcmp(field(3), "") == 0);
++    assert(strcmp(field(4), "/hsg6ps3/ss.info") == 0);
++    assert(vm_read32(URI + 20) == 18443 && vm_read32(URI + 24) == 0);
++    assert(vm_base[URI + 28] == 0xAB);
++    assert(vm_read32(URI) >= POOL && vm_read32(URI + 16) + 17 <= POOL + need);
++
++    /* Default ports, user info, a query kept in the path, no fragment. */
++    assert(parse("http://u:pw@host.example/a/b?x=1#frag", URI, POOL, 512, 0) == CELL_OK);
++    assert(strcmp(field(1), "host.example") == 0 && vm_read32(URI + 20) == 80);
++    assert(strcmp(field(2), "u") == 0 && strcmp(field(3), "pw") == 0);
++    assert(strcmp(field(4), "/a/b?x=1") == 0);
++    assert(parse("https://h", URI, POOL, 512, 0) == CELL_OK);
++    assert(strcmp(field(4), "/") == 0 && vm_read32(URI + 20) == 443);
++    assert(parse("http://h?q", URI, POOL, 512, 0) == CELL_OK);
++    assert(strcmp(field(4), "/?q") == 0);
++
++    /* Not a URI. */
++    assert((u32)parse("no-scheme", URI, POOL, 512, 0) == CELL_HTTP_UTIL_ERROR_INVALID_URI);
++    assert((u32)parse("http://h:8x/", URI, POOL, 512, 0) == CELL_HTTP_UTIL_ERROR_INVALID_URI);
++
++    free(vm_base);
++    puts("cellHttpUtilParseUri checks passed");
++    return 0;
++}
+diff --git a/libs/network/tests/test_net_capture.c b/libs/network/tests/test_net_capture.c
+new file mode 100644
+index 0000000..9bcbaea
+--- /dev/null
++++ b/libs/network/tests/test_net_capture.c
+@@ -0,0 +1,42 @@
++/* PS3_NET_CAPTURE (net_capture.h): with it on, names and public addresses
++ * are blocked before DNS or a socket; loopback, private, link-local and
++ * multicast addresses and "localhost" pass. Off, nothing is blocked.
++ *
++ * clang -std=gnu17 libs/network/tests/test_net_capture.c -o /tmp/t && /tmp/t
++ */
++#include "../net_capture.h"
++#include <assert.h>
++
++static void set_capture(const char* v)
++{
++#ifdef _WIN32
++    _putenv_s("PS3_NET_CAPTURE", v);
++#else
++    setenv("PS3_NET_CAPTURE", v, 1);
++#endif
++}
++
++int main(void)
++{
++    const uint8_t pub[4] = { 203, 0, 113, 7 }, lan[4] = { 192, 168, 1, 20 }, mc[4] = { 239, 255, 255, 250 };
++
++    set_capture("0");
++    assert(!net_capture_block_host("t", "cmnap.example.jp"));
++    assert(!net_capture_block_ip("t", pub, 80, 0));
++
++    set_capture("1");
++    assert(net_capture_block_host("t", "cmnap.example.jp"));
++    assert(net_capture_block_host("t", "203.0.113.7"));
++    assert(net_capture_block_host("t", "127.0.0.1.example.com"));
++    assert(net_capture_block_host("t", "256.1.1.1"));
++    assert(!net_capture_block_host("t", "localhost"));
++    assert(!net_capture_block_host("t", "127.0.0.1"));
++    assert(!net_capture_block_host("t", "10.0.0.5"));
++    assert(!net_capture_block_host("t", "172.20.1.1"));
++    assert(net_capture_block_host("t", "172.32.1.1"));
++    assert(net_capture_block_ip("t", pub, 18443, 12));
++    assert(!net_capture_block_ip("t", lan, 3658, 12));
++    assert(!net_capture_block_ip("t", mc, 1900, 12));
++    puts("net capture checks passed");
++    return 0;
++}
+diff --git a/libs/network/tests/test_np_manager_offline.c b/libs/network/tests/test_np_manager_offline.c
+index 9189c3f..bf0e267 100644
+--- a/libs/network/tests/test_np_manager_offline.c
++++ b/libs/network/tests/test_np_manager_offline.c
+@@ -1,7 +1,8 @@
+ /* The NP manager's ticket, account-region and network-time imports
+  * (sceNp.c): OFFLINE without a psnr server, as RPCS3's; with one, a ticket
+- * request is answered at once with a failed GOT_TICKET (psnr issues no
+- * tickets), and the region and the time are written. Unimplemented, they
++ * request is answered at once with a local stand-in ticket (GOT_TICKET with
++ * its size), which GetTicket and GetTicketParam read back, and the region
++ * and the time are written. Unimplemented, they
+  * answered CELL_OK with nothing written and no event ever came.
+  *
+  * clang -std=gnu17 -I include libs/network/tests/test_np_manager_offline.c
+@@ -34,6 +35,8 @@ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
+     return 0;
+ }
+ void edat_add_klicensee(const uint8_t klic[16]) { (void)klic; }
++int edat_guest_file_exists(const char* p) { (void)p; return 0; }
++int hsg_tus_local_on(void) { return 0; }
+ 
+ #define NPID   0x1000u
+ #define SVC    0x1100u
+@@ -43,6 +46,9 @@ void edat_add_klicensee(const uint8_t klic[16]) { (void)klic; }
+ #define CC     0x1500u
+ #define LANG   0x1504u
+ #define TICK   0x1600u
++#define COOKIE 0x1700u
++#define ENT_ID 0x1800u
++#define ENT    0x1900u
+ 
+ int main(void)
+ {
+@@ -72,16 +78,50 @@ int main(void)
+     vm_write32(SIZE, 64);
+     assert(sceNpManagerGetTicket(BUF, SIZE) == CELL_OK && vm_read32(SIZE) == 0);
+     assert((u32)sceNpManagerGetTicketParam(0, PARAM) == SCE_NP_ERROR_INVALID_STATE);
++    assert((u32)sceNpManagerGetEntitlementById((const char*)(uintptr_t)ENT_ID, (void*)(uintptr_t)ENT)
++           == SCE_NP_ERROR_ID_NOT_FOUND);
+ 
+     /* Signed in to psnr: the request is answered at once through the
+-     * manager callback, with an error instead of a ticket size. */
++     * manager callback with the size of a local ticket. */
+     s_psnr = 1;
+     queued = 0;
+-    assert(sceNpManagerRequestTicket2(NPID, 0, SVC, 0, 0, 0, 0) == CELL_OK);
++    memcpy(vm_base + SVC, "UP0000-NPXX00000_00", 20);
++    memcpy(vm_base + COOKIE, "abc", 3);
++    assert(sceNpManagerRequestTicket2(NPID, 0, SVC, COOKIE, 3, 0, 0) == CELL_OK);
+     assert(queued == 1 && queued_opd == 0x2000u);
+     assert(queued_args[0] == SCE_NP_MANAGER_EVENT_GOT_TICKET);
+-    assert((s32)(u32)queued_args[1] < 0);
++    const u32 tsize = (u32)queued_args[1];
++    assert(tsize > 100 && tsize < 2048);
+     assert(queued_args[2] == 0x3000u);
++    /* Size query, then the ticket: version 2.1, the rest's size, a body section. */
++    assert(sceNpManagerGetTicket(0, SIZE) == CELL_OK && vm_read32(SIZE) == tsize);
++    vm_write32(SIZE, 4096);
++    assert(sceNpManagerGetTicket(BUF, SIZE) == CELL_OK && vm_read32(SIZE) == tsize);
++    assert(vm_read32(BUF) == 0x21010000u && vm_read32(BUF + 4) == tsize - 8);
++    assert(vm_read16(BUF + 8) == 0x3000);
++    /* Body fields in order: serial (binary 20), issuer (u32), two times, account (u64), online id. */
++    assert(vm_read16(BUF + 12) == 8 && vm_read16(BUF + 14) == 20);
++    assert(vm_read16(BUF + 36) == 1 && vm_read16(BUF + 38) == 4);
++    assert(vm_read16(BUF + 44) == 7 && vm_read16(BUF + 56) == 7);
++    assert(vm_read16(BUF + 68) == 2);
++    assert(vm_read16(BUF + 80) == 4 && vm_read16(BUF + 82) == 32);
++    assert(memcmp(vm_base + BUF + 84, "PS3Player", 10) == 0);
++    /* A short buffer gets what fits. */
++    vm_write32(SIZE, 16);
++    assert(sceNpManagerGetTicket(BUF, SIZE) == CELL_OK && vm_read32(SIZE) == 16);
++    /* Fields: the online id, the service id, the same account id each time. */
++    assert(sceNpManagerGetTicketParam(5, PARAM) == CELL_OK);
++    assert(memcmp(vm_base + PARAM, "PS3Player", 10) == 0);
++    assert(sceNpManagerGetTicketParam(8, PARAM) == CELL_OK);
++    assert(memcmp(vm_base + PARAM, "UP0000-NPXX00000_00", 20) == 0);
++    assert(sceNpManagerGetTicketParam(4, PARAM) == CELL_OK);
++    const u64 account = vm_read64(PARAM);
++    assert(account != 0 && account == vm_read64(BUF + 72));
++    assert(sceNpManagerGetTicketParam(11, PARAM) == CELL_OK && vm_read16(PARAM) == 1980);
++    /* With the local ticket the account owns the entitlement asked for. */
++    memcpy(vm_base + ENT_ID, "ONLINE_PLAY_TICKET", 19);
++    assert(sceNpManagerGetEntitlementById((const char*)(uintptr_t)ENT_ID, (void*)(uintptr_t)ENT) == CELL_OK);
++    assert(memcmp(vm_base + ENT, "ONLINE_PLAY_TICKET", 19) == 0 && vm_read64(ENT + 40) == 0);
+     assert(sceNpManagerGetAccountRegion(CC, LANG) == CELL_OK);
+     assert(vm_base[CC] == 'u' && vm_base[CC + 1] == 's' && vm_base[CC + 2] == 0);
+     assert(vm_read32(LANG) == 1);
+diff --git a/tools/test_http_util_parse_uri.py b/tools/test_http_util_parse_uri.py
+new file mode 100644
+index 0000000..57a9a7d
+--- /dev/null
++++ b/tools/test_http_util_parse_uri.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++"""cellHttpUtilParseUri fills the guest CellHttpUri (string EAs into the
++caller's pool, then the port) and answers a size query with no uri or pool.
++This builds libs/network/tests/test_http_util_parse_uri.c (which includes
++cellHttpUtil.c) and runs it.
++
++It needs a host C compiler (under CI=1 a missing one fails instead of
++skipping).
++
++Usage:
++    python3 tools/test_http_util_parse_uri.py
++"""
++
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++
++TOOLS = os.path.dirname(os.path.abspath(__file__))
++ROOT = os.path.dirname(TOOLS)
++TESTS = os.path.join(ROOT, "libs", "network", "tests")
++SOURCES = [os.path.join(TESTS, "test_http_util_parse_uri.c")]
++
++
++def _cc():
++    return (shutil.which(os.environ.get("CC", "cc")) or shutil.which("clang")
++            or shutil.which("gcc"))
++
++
++def main():
++    cc = _cc()
++    if cc is None:
++        if os.environ.get("CI"):
++            print("FAIL: no C compiler found")
++            return 1
++        print("skip test_http_util_parse_uri: no C compiler")
++        return 0
++    with tempfile.TemporaryDirectory() as td:
++        exe = os.path.join(td, "test_http_util_parse_uri")
++        cmd = [cc, "-std=gnu17", "-w", "-I" + os.path.join(ROOT, "include"),
++               "-o", exe] + SOURCES
++        r = subprocess.run(cmd, capture_output=True, text=True)
++        if r.returncode != 0:
++            print("FAIL: fixture did not build")
++            print((r.stdout + r.stderr)[-4000:])
++            return 1
++        r = subprocess.run([exe], capture_output=True, text=True)
++        sys.stdout.write(r.stdout)
++        return r.returncode
++
++
++if __name__ == "__main__":
++    sys.exit(main())
