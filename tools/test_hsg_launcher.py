@@ -17,7 +17,9 @@ def touch(path, data=b"x"):
         f.write(data)
 
 
-class ReleaseFolder(unittest.TestCase):
+class FolderBase(unittest.TestCase):
+    """Temp release folder; holds no tests."""
+
     def setUp(self):
         self._frozen = L.FROZEN
         L.FROZEN = True
@@ -43,6 +45,8 @@ class ReleaseFolder(unittest.TestCase):
     def add_fonts(self, root="dev_flash"):
         touch(os.path.join(self.dir, root, "data", "font", L.US_FONT))
 
+
+class ReleaseFolder(FolderBase):
     def test_missing_base_game_and_fonts_are_errors(self):
         e = self.errors()
         self.assertIn("base game was not found", e)
@@ -109,3 +113,40 @@ class EarlyExit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GraphicsPreset(FolderBase):
+    def setUp(self):
+        super().setUp()
+        self.add_base_game()
+        self.add_fonts()
+
+    def run_with(self, **changes):
+        s = L.load_settings(self.sf)
+        s.update(changes)
+        errs, warns = L.validate(s, self.sf)
+        argv = L.build_command(s, self.sf)[0]
+        return errs, warns, argv
+
+    def test_standard_adds_no_flags(self):
+        errs, warns, argv = self.run_with()
+        self.assertEqual(errs, [])
+        self.assertNotIn("--rsx-render-scale", argv)
+        self.assertNotIn("--rsx-async-pso", argv)
+
+    def test_low_and_very_low_flags(self):
+        for name, pct in (("Low", "67"), ("Very low", "50")):
+            errs, warns, argv = self.run_with(graphics=name)
+            self.assertEqual(errs, [])
+            i = argv.index("--rsx-render-scale")
+            self.assertEqual(argv[i + 1], pct)
+            self.assertEqual(argv[argv.index("--rsx-async-pso") + 1], "1")
+
+    def test_unknown_preset_is_an_error(self):
+        errs = self.run_with(graphics="Ultra")[0]
+        self.assertIn("Unknown graphics preset: Ultra", "\n".join(errs))
+
+    def test_low_warns_about_high_fps_and_hd_textures(self):
+        warns = "\n".join(self.run_with(graphics="Low", fps="60", tex_enable=True)[1])
+        self.assertIn("saves the most at 30 FPS", warns)
+        self.assertIn("HD textures use more video memory", warns)

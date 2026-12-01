@@ -1,0 +1,53 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -13118,11 +13118,38 @@ static void d3d12_present_prof(void* ud, u32 buffer_id)
+  * Public API
+  * -----------------------------------------------------------------------*/
+ 
++/* RSX_RENDER_SCALE=N (25..99, percent; unset, 0 or 100 = off): render into a
++ * swap chain N% of the window's size in each dimension. Every display draw,
++ * viewport and copy is sized from s_d3d.width/height, so they all follow; the
++ * window keeps the size it was asked for, and DXGI stretches the smaller
++ * buffer to it (flip model, DXGI_SCALING_STRETCH, the zero value of
++ * sc_desc.Scaling). Borderless fullscreen covers the monitor the same way.
++ * Cuts GPU fill cost on weak systems; the guest still sees 1280x720. */
++static void render_scale_size(u32 win_w, u32 win_h, u32* w, u32* h)
++{
++    *w = win_w; *h = win_h;
++    const char* e = getenv("RSX_RENDER_SCALE");
++    int pct = e ? atoi(e) : 100;
++    if (pct <= 0 || pct >= 100) return;
++    if (pct < 25) pct = 25;
++    u32 sw = (u32)((u64)win_w * (u32)pct / 100u) & ~1u;
++    u32 sh = (u32)((u64)win_h * (u32)pct / 100u) & ~1u;
++    if (sw < 320) sw = 320;
++    if (sh < 180) sh = 180;
++    if (sw > win_w) sw = win_w;
++    if (sh > win_h) sh = win_h;
++    *w = sw; *h = sh;
++    printf("[D3D12] RSX_RENDER_SCALE=%d: rendering %ux%u, stretched to the %ux%u window\n",
++           pct, sw, sh, win_w, win_h);
++}
++
+ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+ {
++    u32 rw, rh;
+     memset(&s_d3d, 0, sizeof(s_d3d));
+-    s_d3d.width = width;
+-    s_d3d.height = height;
++    render_scale_size(width, height, &rw, &rh);
++    s_d3d.width = rw;
++    s_d3d.height = rh;
+     s_d3d.clear_color[0] = 0.0f;
+     s_d3d.clear_color[1] = 0.0f;
+     s_d3d.clear_color[2] = 0.1f;
+@@ -13167,7 +13194,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+     }
+ 
+     /* Initialize D3D12 */
+-    if (init_d3d12(width, height) != 0) {
++    if (init_d3d12(rw, rh) != 0) {
+         printf("[D3D12] ERROR: D3D12 initialization failed\n");
+         return -1;
+     }

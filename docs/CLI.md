@@ -42,6 +42,7 @@ On Windows, the launcher sets the game process's profile and temp paths under `<
 | `--rsx-vtx-fast <0 or 1>` | `RSX_VTX_FAST` | 1 | Use the per-draw vertex fetch plan. | wired |
 | `--rsx-strip-ix <0 or 1>` | `RSX_STRIP_IX` | 1 | Use indices for triangle strips, fans, and polygons. | wired |
 | `--rsx-async-pso <0 or 1>` | `RSX_ASYNC_PSO` | 0 | On a cold shader cache, skip a draw while a worker builds its pipeline instead of waiting for it. Fewer pauses, but objects can be missing for a few frames. | wired |
+| `--rsx-render-scale <25–100>` | `RSX_RENDER_SCALE` | 100 | Render at this percent of the window size in each dimension, then stretch the image to the window. At 50, a quarter of the pixels are drawn. For weak GPUs; the image is softer. | wired |
 | `--rsx-prof <0–2>` | `RSX_PROF` | 0 | D3D12 timings. Use 1 for a summary or 2 for a breakdown. | wired |
 | `--rsx-speed-check <n>` | `RSX_SPEED_CHECK` | 0 | Compare optimized and original draw results. For vertex and strip checks, sample one in every n. Use with `--rsx-prof` to see the counts. | wired |
 | `--mute` | `PS3_MUTE` | off | Silence Windows audio output. Mixing and WAV capture stay active. | wired |
