@@ -13,8 +13,8 @@ Keep the layout as it is: the launcher sits next to `HotShotsGolfRecomp.exe`, an
 ## Start here
 
 1. Unzip to a folder you can write to (not Program Files).
-2. Put your own game files in one folder: the `.pkg` files and the `.rap` license. [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them.
-3. Double-click `HotShotsGolfLauncher.exe`, open the Set up tab, pick that folder and press Set up from my files. No RPCS3 and no PS3 firmware are needed.
+2. Put your own game files in one folder: the `.pkg` files and the `.rap` license. [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them. An RPCS3 folder with the game installed, or a game folder you unpacked yourself, works instead.
+3. Double-click `HotShotsGolfLauncher.exe`. With no game installed it opens on the Set up tab. Pick that folder (or drag it onto the window, or onto the exe) and press Set up from my files. No RPCS3 and no PS3 firmware are needed.
 4. Pick the edition at the top: World Invitational (US 1.03, the default) or Ultimate Edition.
 5. Press Check. If a path is missing, the window shows it in red and will not start. Set it under Advanced or run setup again.
 6. Press Save and Play.
@@ -34,6 +34,10 @@ Setup reads each package by its contents, so file names do not matter, and it ch
 | `ultimate/data/` | Ultimate Edition only: the game data, and `eboot/jp127.elf`, the decrypted Japanese 1.27 program. |
 
 The same step runs without a window: `HotShotsGolfLauncher.exe --setup "<folder with your .pkg and .rap files>" . | Out-String`.
+
+## Updates
+
+Once a day, at most, the launcher checks GitHub for a newer release. If there is one, a window shows the release notes with Update now, Later and Skip this version. Update now downloads the zip, checks its hash, and replaces only the program files. Your game files, saves, profiles and settings stay as they are, and the launcher restarts when it is done. Close the game first. Tick or clear "Check once a day" at the bottom of the window to switch the check on or off, or press Check for updates to ask right away.
 
 ## Ultimate Edition setup
 

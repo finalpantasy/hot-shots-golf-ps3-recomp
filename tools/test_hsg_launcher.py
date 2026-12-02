@@ -111,6 +111,44 @@ class EarlyExit(unittest.TestCase):
         self.assertNotIn("Full log", m)
 
 
+class FirstRun(FolderBase):
+    def test_empty_folder_needs_setup(self):
+        os.remove(os.path.join(self.dir, "EBOOT.elf"))
+        self.assertTrue(L.needs_setup(L.load_settings(self.sf), self.sf))
+
+    def test_elf_without_game_folder_still_needs_setup(self):
+        self.assertTrue(L.needs_setup(L.load_settings(self.sf), self.sf))
+
+    def test_finished_install_does_not(self):
+        touch(os.path.join(self.dir, "game", "PARAM.SFO"))
+        self.assertFalse(L.needs_setup(L.load_settings(self.sf), self.sf))
+
+    def test_message_says_set_up_first(self):
+        self.assertTrue(L.NEEDS_SETUP_TEXT.startswith("Set up the game first"))
+
+
+class Dropped(unittest.TestCase):
+    def test_folder_stays_a_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(L.folder_from_paths([d]), os.path.normpath(d))
+
+    def test_file_becomes_its_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.pkg")
+            touch(p)
+            self.assertEqual(L.folder_from_paths([p]), os.path.normpath(d))
+
+    def test_several_files_use_the_common_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "x", "a.pkg"), os.path.join(d, "y", "b.pkg")
+            touch(a)
+            touch(b)
+            self.assertEqual(L.folder_from_paths([a, b]), os.path.normpath(d))
+
+    def test_nothing_real_gives_empty(self):
+        self.assertEqual(L.folder_from_paths(["Z:/does/not/exist"]), "")
+
+
 if __name__ == "__main__":
     unittest.main()
 

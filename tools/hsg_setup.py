@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Set up the PC port from the player's own files, with no RPCS3 and no PS3 firmware.
 
-usage: hsg_setup.py --setup <folder with .pkg and .rap files> <install dir>
+usage: hsg_setup.py --setup <folder with .pkg and .rap files, an RPCS3 folder, or an unpacked game folder> <install dir>
                     [--edition us|ult|auto] [--dev-flash <real dev_flash>] [--keep-staging]
 
 (also reachable as `HotShotsGolfLauncher.exe --setup ...`)
@@ -54,6 +54,24 @@ US_FONT = "SCE-PS3-RD-R-LATIN2.TTF"
 
 class SetupError(Exception):
     """A plain, user-facing failure."""
+
+
+class MissingRap(SetupError):
+    """The program needs a license (.rap) that is not in the folder."""
+
+    def __init__(self, content_id, found=()):
+        self.content_id = content_id
+        self.found = [os.path.basename(f) for f in found]
+        msg = "The game's license file %s.rap is missing (the .rap from your own purchase)." % content_id
+        if self.found:
+            msg = ("This .rap is for a different game (content ID %s). The program needs %s.rap, "
+                   "and the .rap files in your folder are: %s." % (
+                       os.path.splitext(self.found[0])[0], content_id, ", ".join(self.found)))
+        super().__init__(msg)
+
+
+class BadRap(SetupError):
+    """A .rap with the right name that does not decrypt the program."""
 
 
 # ---------------------------------------------------------------------------- keys
@@ -112,9 +130,17 @@ class Pkg:
     def __init__(self, path):
         self.path = path
         self.f = open(path, "rb")
+        try:
+            self._init(path)
+        except BaseException:
+            self.f.close()
+            raise
+
+    def _init(self, path):
         h = self.f.read(0xC0)
         if len(h) < 0xA0 or h[:4] != b"\x7fPKG":
-            raise SetupError("%s is not a PS3 .pkg file." % os.path.basename(path))
+            raise SetupError("%s is damaged or not a PS3 package (it does not start like a .pkg). "
+                             "Download it again, or remove it from the folder." % os.path.basename(path))
         self.rev, self.ptype = struct.unpack(">HH", h[4:8])
         self.item_count = struct.unpack(">I", h[0x14:0x18])[0]
         self.total_size, self.data_off, self.data_size = struct.unpack(">QQQ", h[0x18:0x30])
@@ -123,8 +149,13 @@ class Pkg:
         self.riv = h[0x70:0x80]
         self.mode = "debug" if self.rev == 0 else "retail"
         if self.ptype != 1:
-            raise SetupError("%s is not a PS3 package (type %d). PSP and PS Vita packages are not used here."
-                             % (os.path.basename(path), self.ptype))
+            raise SetupError("%s is damaged or not a PS3 package (type %d: PSP and PS Vita packages are not used "
+                             "here). Remove it from the folder." % (os.path.basename(path), self.ptype))
+        have = os.path.getsize(path)
+        if have < self.total_size:
+            raise SetupError("%s is damaged: only %.0f of %.0f MB are there, so the download stopped early. "
+                             "Download it again." % (os.path.basename(path), have / 1048576.0,
+                                                     self.total_size / 1048576.0))
         self.items = self._table()
 
     def close(self):
@@ -165,12 +196,13 @@ class Pkg:
         for i in range(self.item_count):
             e = t[i * 0x20:(i + 1) * 0x20]
             if len(e) < 0x20:
-                raise SetupError("%s has a damaged file table." % os.path.basename(self.path))
+                raise SetupError("%s is damaged (its file list is cut short). Download it again."
+                                 % os.path.basename(self.path))
             no, ns, fo, fs, flags = struct.unpack(">IIQQI", e[:28])
             nm = t[no:no + ns]
             if not nm or any(c < 0x20 or c > 0x7E for c in nm):
-                raise SetupError("%s has an unreadable file table (is the file complete?)"
-                                 % os.path.basename(self.path))
+                raise SetupError("%s is damaged or not a PS3 package (its file list is unreadable). "
+                                 "Download it again." % os.path.basename(self.path))
             items.append((nm.decode("ascii"), fo, fs, flags & 0xFF))
         return items
 
@@ -264,10 +296,107 @@ def identify(path):
         p.close()
 
 
-def scan(folder):
-    """-> (list of PkgInfo, list of rap paths, list of skipped .pkg paths)."""
-    pkgs, raps, bad = [], [], []
-    for dp, _dn, fn in os.walk(folder):
+def diagnose_pkg(path):
+    """Why a .pkg cannot be used, as a sentence that names the file; '' when it opens fine."""
+    try:
+        Pkg(path).close()
+    except SetupError as e:
+        return str(e)
+    except (OSError, struct.error) as e:
+        return "%s could not be read (%s). It may be damaged: download it again." % (os.path.basename(path), e)
+    return ""
+
+
+class Installed:
+    """A game folder that is already unpacked (PARAM.SFO + USRDIR): RPCS3's dev_hdd0/game/<id>,
+    a disc dump's PS3_GAME, or the output of any extractor."""
+
+    def __init__(self, path, sfo):
+        self.path = path
+        self.title = sfo.get("TITLE_ID", "")
+        self.category = sfo.get("CATEGORY", "")
+        self.version = sfo.get("APP_VER") or sfo.get("VERSION") or ""
+        self.eboot = _find_eboot(path)
+
+    def vkey(self):
+        return version_key(self.version)
+
+    def short(self):
+        return "%s %s v%s at %s" % (os.path.basename(self.path), self.title, self.version or "?", self.path)
+
+
+def _find_eboot(game):
+    ud = os.path.join(game, "USRDIR")
+    try:
+        for n in os.listdir(ud):
+            if n.upper() == "EBOOT.BIN":
+                return os.path.join(ud, n)
+    except OSError:
+        pass
+    return ""
+
+
+def read_installed(path):
+    """Installed for a folder that holds PARAM.SFO and USRDIR (or PS3_GAME with both), else None."""
+    for g in (path, os.path.join(path, "PS3_GAME")):
+        sfo_path = os.path.join(g, "PARAM.SFO")
+        if os.path.isfile(sfo_path) and os.path.isdir(os.path.join(g, "USRDIR")):
+            try:
+                with open(sfo_path, "rb") as f:
+                    sfo = parse_sfo(f.read())
+            except OSError:
+                return None
+            return Installed(g, sfo) if sfo.get("TITLE_ID") else None
+    return None
+
+
+_SKIP_DIRS = {"dev_flash", "dev_flash2", "dev_flash3", "dev_hdd1", "dev_usb000", "dev_bdvd", "qt6", "shaderlog",
+              "spu_progs", "ppu_progs", "savestates", "captures", "log", "logs", "$recycle.bin",
+              "system volume information", ".git"}
+
+
+def _rap_dirs_near(game_path):
+    """Where a game folder's license usually sits: RPCS3 keeps it in dev_hdd0/home/<user>/exdata."""
+    out = [os.path.dirname(game_path)]
+    hdd = os.path.dirname(os.path.dirname(game_path))
+    if os.path.basename(os.path.dirname(game_path)).lower() == "game":
+        home = os.path.join(hdd, "home")
+        if os.path.isdir(home):
+            for u in sorted(os.listdir(home)):
+                out.append(os.path.join(home, u, "exdata"))
+        out.append(os.path.join(hdd, "game"))
+    return out
+
+
+def scan_all(folder, max_depth=8, max_entries=400000):
+    """Look through a folder (and its subfolders) for everything setup can use.
+    -> (list of PkgInfo, list of rap paths, list of damaged .pkg paths, list of Installed games).
+    An unpacked game folder is recorded and not searched inside."""
+    pkgs, raps, bad, games = [], [], [], []
+    seen = 0
+
+    def add_rap(full):
+        try:
+            if os.path.getsize(full) == 16 and full not in raps:
+                raps.append(full)
+        except OSError:
+            pass
+
+    for dp, dn, fn in os.walk(folder):
+        seen += len(fn) + len(dn)
+        inst = read_installed(dp)
+        if inst:
+            games.append(inst)
+            dn[:] = []
+            for d in _rap_dirs_near(dp):
+                if os.path.isdir(d):
+                    for n in sorted(os.listdir(d)):
+                        if n.lower().endswith(".rap"):
+                            add_rap(os.path.join(d, n))
+            continue
+        dn[:] = sorted(d for d in dn if d.lower() not in _SKIP_DIRS)
+        if len(os.path.relpath(dp, folder).split(os.sep)) >= max_depth or seen > max_entries:
+            dn[:] = []
         for n in sorted(fn):
             full = os.path.join(dp, n)
             low = n.lower()
@@ -277,9 +406,15 @@ def scan(folder):
                     pkgs.append(info)
                 else:
                     bad.append(full)
-            elif low.endswith(".rap") and os.path.getsize(full) == 16:
-                raps.append(full)
-    return dedupe(pkgs), raps, bad
+            elif low.endswith(".rap"):
+                add_rap(full)
+    return dedupe(pkgs), raps, bad, games
+
+
+def scan(folder):
+    """-> (list of PkgInfo, list of rap paths, list of skipped .pkg paths)."""
+    pkgs, raps, bad, _games = scan_all(folder)
+    return pkgs, raps, bad
 
 
 def dedupe(pkgs, log=None):
@@ -368,7 +503,7 @@ def decrypt_self(data, rap_lookup=None):
         if lic in (1, 2):
             rap = rap_lookup(cid) if rap_lookup else None
             if rap is None:
-                raise SetupError("Missing license file %s.rap (the game's license, from your own purchase)." % cid)
+                raise MissingRap(cid, getattr(rap_lookup, "files", ()))
             klic = rap_to_klic(rap)
         elif lic == 3:
             klic = bytes.fromhex(k["np_klic_free"])
@@ -378,7 +513,9 @@ def decrypt_self(data, rap_lookup=None):
         mi = bytearray(AES.new(npkey, AES.MODE_CBC, iv=b"\0" * 16).decrypt(bytes(mi)))
     mi = AES.new(bytes.fromhex(ks["erk"]), AES.MODE_CBC, iv=bytes.fromhex(ks["riv"])).decrypt(bytes(mi))
     if mi[16] != 0 or mi[48] != 0:
-        raise SetupError("Could not decrypt the executable: the license file does not match it.")
+        raise BadRap("Could not decrypt the program: the .rap does not match it. It is damaged, or it is "
+                     "not the one from the purchase of this game. Use the original UP9000-NPUA80864_00-"
+                     "0000111122223333.rap (16 bytes).")
     mkey, miv = mi[0:16], mi[32:48]
     hdrs = _ctr(mkey, miv, data[si.meta + 0x60:si.hsize])
     # metadata header (0x20) then section headers (0x30 each) then data keys
@@ -440,6 +577,7 @@ def make_rap_lookup(raps):
                 with open(r, "rb") as f:
                     return f.read(16)
         return None
+    look.files = list(raps)
     return look
 
 
@@ -511,52 +649,89 @@ def _copy_tree(src, dst, skip_rel=()):
         rel = os.path.relpath(dp, src)
         for n in fn:
             r = os.path.normpath(os.path.join(rel, n)).replace("\\", "/")
-            if r in skip_rel:
+            if r.upper() in [s.upper() for s in skip_rel]:
                 continue
             d = os.path.join(dst, os.path.normpath(os.path.join(rel, n)))
             os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copyfile(os.path.join(dp, n), d)
 
 
-def setup_us(pkgs, raps, dest, log, dev_flash=None):
+def _best_game(games, titles):
+    """The highest-version unpacked game folder for one of these titles, or None."""
+    c = [g for g in games if g.title in titles]
+    return max(c, key=lambda g: g.vkey()) if c else None
+
+
+def _program_hash_error(label, got, want, edition_name, hint=""):
+    return ("The decrypted program (%s) is not the supported %s one.\nSHA-256 %s, expected %s.%s"
+            % (label, edition_name, got, want, hint))
+
+
+def setup_us(pkgs, raps, dest, log, dev_flash=None, games=()):
     us = [p for p in pkgs if p.title == US_TITLE]
     base = [p for p in us if p.kind == "base"]
     upd = sorted((p for p in us if p.kind == "update"), key=lambda i: i.vkey())
+    inst = _best_game(games, (US_TITLE,))
+    merged = bool(inst and inst.vkey() >= (1, 1))        # RPCS3 keeps the updates merged into one folder
+    have_ver = {p.vkey() for p in upd}
     miss = []
-    if not base:
-        miss.append("The 1.00 game package for World Invitational (US, %s): a .pkg of about 3 GB." % US_TITLE)
-    if not upd:
-        miss.append("The update packages 01.01, 01.02 and 01.03 for %s (UP9000-%s_00-...-A0101/A0102/A0103-...pkg)."
-                    % (US_TITLE, US_TITLE))
-    elif upd[-1].vkey() < (1, 3):
-        miss.append("The 01.03 update package for %s (the newest found is %s)." % (US_TITLE, upd[-1].version))
+    if not base and not inst:
+        miss.append("No 1.00 game package found. Setup needs the base game .pkg for World Invitational "
+                    "(US, %s), a file of about 3 GB. An unpacked game folder or an RPCS3 install works too." % US_TITLE)
+    elif inst and not base and not merged and not inst.eboot:
+        miss.append("The game folder %s has no USRDIR/EBOOT.BIN, so it is not a complete copy of the game." % inst.path)
+    if not merged:
+        for v, what in (((1, 1), "it holds game data (Toro and more)"), ((1, 2), "it holds game data")):
+            if v not in have_ver:
+                miss.append("Update %d.%02d is missing: %s. Add UP9000-%s_00-0000111122223333-A%02d%02d-V0100-PE.pkg."
+                            % (v[0], v[1], what, US_TITLE, v[0], v[1]))
+    prog_ok = (upd and upd[-1].vkey() >= (1, 3)) or (inst and inst.vkey() >= (1, 3) and inst.eboot)
+    if not prog_ok:
+        found = ("the newest update found is %s" % upd[-1].version) if upd else                 ("the game folder found is version %s" % (inst.version or "1.00")) if inst else "none was found"
+        miss.append("Update 1.03 is missing: it holds the program (%s). Add "
+                    "UP9000-%s_00-0000111122223333-A0103-V0100-PE.pkg." % (found, US_TITLE))
     if not raps:
         miss.append("The game's license file, UP9000-%s_00-0000111122223333.rap (16 bytes, from your own purchase)."
                     % US_TITLE)
     if miss:
         raise SetupError("US setup is missing:\n  - " + "\n  - ".join(miss))
     # Decrypt the program first: it is the cheap step that proves the licence and packages fit.
-    log("[us] decrypting the newest EBOOT.BIN (version %s)" % upd[-1].version)
-    info, blob = _newest_eboot(upd, log)
+    if upd and upd[-1].vkey() >= (1, 3) and not (inst and inst.vkey() > upd[-1].vkey()):
+        log("[us] decrypting the newest EBOOT.BIN (version %s)" % upd[-1].version)
+        info, blob = _newest_eboot(upd, log)
+        label, ver = os.path.basename(info.path) if info else "", upd[-1].version
+    else:
+        log("[us] decrypting EBOOT.BIN from the game folder (version %s)" % inst.version)
+        with open(inst.eboot, "rb") as f:
+            blob = f.read()
+        label, ver = inst.path, inst.version
     if blob is None:
         raise SetupError("None of the update packages holds an EBOOT.BIN, so there is no program to decrypt.")
     elf = decrypt_self(blob, make_rap_lookup(raps))
     got = sha256_hex(elf)
     if got != KNOWN["us103"]:
-        raise SetupError("The decrypted program (from %s, version %s) is not the supported US 1.03 one.\n"
-                         "SHA-256 %s, expected %s. Check that the 1.03 update is the newest package in the folder."
-                         % (os.path.basename(info.path), info.version, got, KNOWN["us103"]))
+        raise SetupError(_program_hash_error(
+            "%s, version %s" % (label, ver), got, KNOWN["us103"], "US 1.03",
+            "\nCheck that update 1.03 is the newest one in the folder."))
     os.makedirs(dest, exist_ok=True)
     with open(os.path.join(dest, "EBOOT.elf"), "wb") as f:
         f.write(elf)
     log("[us] EBOOT.elf OK, SHA-256 %s" % got)
     game = os.path.join(dest, "game")
-    log("[us] extracting the 1.00 base game (%s), this takes a few minutes" % _fmt_mb(base[0].size))
-    _extract(base[0], game, log)
+    if merged:
+        log("[us] copying the installed game (%s, version %s) into game/" % (inst.path, inst.version))
+        _copy_tree(inst.path, game, skip_rel=("USRDIR/EBOOT.BIN",))
+        hdd_overlay = ()
+    else:
+        if base:
+            log("[us] extracting the 1.00 base game (%s), this takes a few minutes" % _fmt_mb(base[0].size))
+            _extract(base[0], game, log)
+        else:
+            log("[us] copying the 1.00 game folder %s into game/" % inst.path)
+            _copy_tree(inst.path, game)
+        hdd_overlay = [u for u in upd if u.vkey() <= (1, 2)]
     hdd = os.path.join(dest, "hdd0", "game", US_TITLE)
-    for u in upd:
-        if u.vkey() > (1, 2):
-            continue
+    for u in hdd_overlay:
         tmp = os.path.join(dest, "work", "us-%s" % u.version)
         _extract(u, tmp, log)
         _copy_tree(os.path.join(tmp, "USRDIR"), os.path.join(hdd, "USRDIR"), skip_rel=("EBOOT.BIN",))
@@ -568,12 +743,17 @@ def setup_us(pkgs, raps, dest, log, dev_flash=None):
     return {"elf": os.path.join(dest, "EBOOT.elf"), "game": game, "sha": got}
 
 
-def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep_staging=False):
+def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep_staging=False, games=()):
     jp = [p for p in pkgs if p.title in JP_TITLES and p.kind == "update"]
     titles = sorted({p.title for p in jp})
     if not jp:
-        raise SetupError("Ultimate setup is missing the Japanese update packages 01.01 to 01.27 "
-                         "(BCJS30089 .pkg files, or NPJA00086 for the PSN copy).")
+        msg = ("Ultimate setup is missing the Japanese update packages 01.01 to 01.27 "
+               "(BCJS30089 .pkg files, or NPJA00086 for the PSN copy).")
+        jgame = _best_game(games, JP_TITLES)
+        if jgame:
+            msg += ("\nThe game folder %s (version %s) holds the updates merged into one, and the Ultimate "
+                    "build needs the 27 separate update packages, so it cannot use it." % (jgame.path, jgame.version or "?"))
+        raise SetupError(msg)
     if len(titles) > 1:
         raise SetupError("The folder holds updates for more than one Japanese title (%s). Keep one." % ", ".join(titles))
     jp.sort(key=lambda i: i.vkey())
@@ -631,44 +811,82 @@ def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep
     return {"elf": os.path.join(out, "eboot", "jp127.elf"), "out": out, "sha": got}
 
 
+def _no_game_message(src, games, bad_notes):
+    """Why nothing in this folder is a Hot Shots Golf install, in plain words."""
+    lines = []
+    hdd = src if os.path.basename(src.rstrip("\\/")).lower() == "dev_hdd0" else os.path.join(src, "dev_hdd0")
+    other = [g for g in games if g.title not in (US_TITLE,) + JP_TITLES]
+    if os.path.isdir(os.path.join(hdd, "game")):
+        lines.append("This RPCS3 folder has no Hot Shots Golf installed: %s holds no %s folder (US) and no "
+                     "BCJS30089 or NPJA00086 folder (Ultimate). Install the game in RPCS3 first (File, Install "
+                     ".pkg), or point setup at your .pkg and .rap files instead." % (os.path.join(hdd, "game"), US_TITLE))
+    elif other:
+        lines.append("The game folder %s is %s, not Hot Shots Golf (%s)." %
+                     (other[0].path, other[0].title, US_TITLE))
+    else:
+        lines.append("No Hot Shots Golf files found in %s. Expected the .pkg files for %s (the 1.00 game and "
+                     "updates 01.01 to 01.03) with the game's .rap, or an RPCS3 folder, or an unpacked game folder "
+                     "(PARAM.SFO and USRDIR)." % (src, US_TITLE))
+    return "\n".join(lines + bad_notes)
+
+
 def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log=print):
-    """The whole flow. Returns 0 on success, 2 on a plain user-facing failure."""
+    """The whole flow. Returns 0 on success, 2 on a plain user-facing failure.
+
+    src is a folder of .pkg and .rap files, an RPCS3 folder (or its dev_hdd0), or an unpacked game
+    folder (PARAM.SFO and USRDIR); any mix of these in one folder works."""
+    bad_notes = []
     try:
+        src = os.path.normpath(src)
         if not os.path.isdir(src):
-            raise SetupError("The folder %s does not exist." % src)
+            raise SetupError("The folder %s does not exist. Pick the folder that holds your .pkg and .rap "
+                             "files, or drop it on the launcher window." % src)
         load_keys()
         log("[scan] looking in %s" % src)
-        pkgs, raps, bad = scan(src)
+        pkgs, raps, bad, games = scan_all(src)
         for i in pkgs:
             log("[scan] %s" % i.short())
+        for g in games:
+            log("[scan] game folder %s" % g.short())
         for r in raps:
             log("[scan] license file %s" % os.path.basename(r))
         for b in bad:
-            log("[scan] skipped %s (not a PS3 game package)" % os.path.basename(b))
-        has_us = any(p.title == US_TITLE for p in pkgs)
+            note = diagnose_pkg(b) or ("%s is damaged or not a PS3 package." % os.path.basename(b))
+            bad_notes.append(note)
+            log("[scan] skipped: " + note)
+        has_us = any(p.title == US_TITLE for p in pkgs) or any(g.title == US_TITLE for g in games)
         has_jp = any(p.title in JP_TITLES for p in pkgs)
         if edition == "auto":
             if not (has_us or has_jp):
-                raise SetupError("No Hot Shots Golf packages found in %s. Expected the %s game and updates "
-                                 "(US) or the BCJS30089 / NPJA00086 updates (Ultimate)." % (src, US_TITLE))
+                raise SetupError(_no_game_message(src, games, []))
+            if not has_jp and any(g.title in JP_TITLES for g in games):
+                log("[scan] the Japanese game folder is one merged install: Ultimate needs the 27 update "
+                    "packages, so only the US game is set up")
             edition = "both" if (has_us and has_jp) else ("us" if has_us else "ult")
         res = {}
         if edition in ("us", "both"):
-            res["us"] = setup_us(pkgs, raps, dest, log, dev_flash)
+            res["us"] = setup_us(pkgs, raps, dest, log, dev_flash, games)
         if edition in ("ult", "both"):
             game = os.path.join(dest, "game")
             if not os.path.isfile(os.path.join(game, "PARAM.SFO")):
                 # Ultimate only: the base game is still needed for its data.
                 base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
+                inst = _best_game(games, (US_TITLE,))
                 if base:
                     log("[ult] extracting the US base game")
                     _extract(base[0], game, log)
-            res["ult"] = setup_ultimate(pkgs, raps, dest, log, game, dev_flash, keep_staging)
+                elif inst and inst.vkey() <= (1, 0):
+                    log("[ult] copying the US base game folder")
+                    _copy_tree(inst.path, game)
+            elif res.get("us") and _best_game(games, (US_TITLE,)) and                     _best_game(games, (US_TITLE,)).vkey() >= (1, 1) and                     not any(p.title == US_TITLE and p.kind == "base" for p in pkgs):
+                log("[ult] note: the US game here is an installed copy with updates merged in; "
+                    "the Ultimate data build has only been tested on the plain 1.00 base")
+            res["ult"] = setup_ultimate(pkgs, raps, dest, log, game, dev_flash, keep_staging, games)
         shutil.rmtree(os.path.join(dest, "work"), ignore_errors=True)
         log("[done] setup finished. Open HotShotsGolfLauncher.exe and press Save and Play.")
         return 0
     except SetupError as e:
-        for line in str(e).splitlines():
+        for line in (str(e).splitlines() + [n for n in bad_notes if n not in str(e)]):
             log("[error] " + line)
         return 2
 
@@ -676,7 +894,8 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="--setup", description="Set up from your own .pkg and .rap files")
-    ap.add_argument("src", help="folder with your .pkg and .rap files (searched recursively)")
+    ap.add_argument("src", help="folder with your .pkg and .rap files (searched recursively), or an RPCS3 "
+                                "folder / its dev_hdd0 with the game installed, or an unpacked game folder")
     ap.add_argument("dest", help="install folder (next to HotShotsGolfRecomp.exe)")
     ap.add_argument("--edition", choices=("auto", "us", "ult", "both"), default="auto")
     ap.add_argument("--dev-flash", help="a real dev_flash folder, if you have one (fonts are copied from it)")
