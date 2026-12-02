@@ -16,7 +16,7 @@ Windows exe (HotShotsGolfLauncher.exe) so players need no Python.
     --out-file <file>                              also write the --print-command text there
     --ultimate-setup <args>                        run tools/build_ultimate_data.py (see its --help)
     --pkg-extract <in.pkg> <out dir>               extract a PS3 PKG (tools/pkg_extract.py)
-    --setup <folder> <install dir> [--edition us|ult|both] [--dev-flash <dir>]
+    --setup <folder> <install dir> [--edition us|ult|both] [--dev-flash <dir>] [--idps <32 hex>]
                                                    set up from your own .pkg and .rap files (or an RPCS3
                                                    folder, or an unpacked game folder), no RPCS3 and no
                                                    firmware (tools/hsg_setup.py)
@@ -1012,7 +1012,7 @@ def run_gui(settings_file, drop_folder=""):
     # ---- Set up from the player's own .pkg and .rap files (tools/hsg_setup.py)
     su = tab("Set up")
     ttk.Label(su, text=("Pick the one folder that holds your own game .pkg files (the 1.00 game and the "
-                        "updates) and the game's .rap license. Setup finds each file by what is inside it, "
+                        "updates) and the game's .rap license (or, for a game owned on a PS3 console, its .rif and act.dat). Setup finds each file by what is inside it, "
                         "builds everything the game needs next to the launcher, and checks the result. "
                         "No RPCS3 and no PS3 firmware are needed. If you also have the Japanese updates "
                         "01.01 to 01.27 there, it sets up the Ultimate Edition too. The folder can also be an RPCS3 "
@@ -1030,12 +1030,19 @@ def run_gui(settings_file, drop_folder=""):
     ttk.Button(su, text="Browse", command=lambda: browse_into(su_flash)).grid(row=2, column=2)
     ttk.Label(su, text="Leave this blank to use the free substitute font that comes with the launcher.",
               foreground="#666").grid(row=3, column=1, sticky="w", padx=4)
+    su_idps = tk.StringVar(value="")
+    ttk.Label(su, text="Console ID (IDPS)").grid(row=4, column=0, sticky="w", pady=2)
+    ttk.Entry(su, textvariable=su_idps, width=52).grid(row=4, column=1, sticky="we", padx=4)
+    ttk.Label(su, text=("Only for a game you own on a PS3 console, with the .rif and act.dat from its exdata "
+                        "folder in the folder above and no .rap: 32 hex characters, or leave this blank "
+                        "and put idps.bin in that folder."),
+              foreground="#666", wraplength=540, justify="left").grid(row=5, column=1, sticky="w", padx=4)
     sbf = ttk.Frame(su)
-    sbf.grid(row=4, column=0, columnspan=3, sticky="we", pady=4)
+    sbf.grid(row=6, column=0, columnspan=3, sticky="we", pady=4)
     su_log = tk.Text(su, height=12, width=80, wrap="word", state="disabled")
-    su_log.grid(row=5, column=0, columnspan=3, sticky="we")
+    su_log.grid(row=7, column=0, columnspan=3, sticky="we")
     su_prog = ttk.Progressbar(su, mode="indeterminate")
-    su_prog.grid(row=6, column=0, columnspan=3, sticky="we", pady=2)
+    su_prog.grid(row=8, column=0, columnspan=3, sticky="we", pady=2)
     su_job = {"proc": None}
     su_q = queue.Queue()
 
@@ -1073,6 +1080,8 @@ def run_gui(settings_file, drop_folder=""):
         argv = self_command("--setup", src, dest)
         if su_flash.get().strip():
             argv += ["--dev-flash", su_flash.get().strip()]
+        if su_idps.get().strip():
+            argv += ["--idps", su_idps.get().strip()]
         su_add("[setup] install folder: %s\n" % dest)
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

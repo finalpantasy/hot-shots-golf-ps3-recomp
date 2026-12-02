@@ -13,7 +13,7 @@ Put all of these in one folder. Subfolders are fine, and extra files are ignored
 | The release zip | `HotShotsGolfRecomp-<version>-win64.zip` from the [releases page](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/releases) |
 | The 1.00 game package | The `.pkg` for Hot Shots Golf: World Invitational, US, `NPUA80864`. Its file name does not matter |
 | The update packages | `UP9000-NPUA80864_00-0000111122223333-A0101-V0100-PE.pkg`, then `A0102` and `A0103`. Setup finds them by their contents, so renamed copies work too |
-| The game's license file | `UP9000-NPUA80864_00-0000111122223333.rap`, from your own purchase |
+| The game's license file | `UP9000-NPUA80864_00-0000111122223333.rap`, from your own purchase. A game owned only on a PS3 console uses its `.rif`, `act.dat` and console ID instead, see below |
 
 The 1.03 executable is encrypted with the game's license. The port runs only the decrypted 1.03 executable, `EBOOT.elf`, and it refuses any other file. Setup decrypts it for you and checks it. Without the license file there is no `EBOOT.elf`.
 
@@ -27,6 +27,28 @@ The folder does not have to hold packages. Setup also takes either of these, and
 | A game folder you unpacked yourself | The folder that holds `PARAM.SFO` and `USRDIR` (or the `PS3_GAME` folder of a disc dump) | The `.rap` can sit inside it or beside it. The folder must hold the 1.03 state, or setup asks for update 1.03 |
 
 These folders supply the US game only. The Ultimate Edition still needs the Japanese update packages 01.01 to 01.27, because its build layers them one at a time.
+
+## Own the game on a PS3 console
+
+If your copy of the game lives only on a real PS3, you have no `.rap`. The console keeps the license as a `.rif` file plus an `act.dat`, and setup can use those with the console's own ID.
+
+1. Copy the game off the console: either the installed game folder, `dev_hdd0/game/NPUA80864`, or its `.pkg` files.
+2. Copy two files from the console's `dev_hdd0/home/<user>/exdata` folder: `UP9000-NPUA80864_00-0000111122223333.rif` and `act.dat`. Keep them together.
+3. Get the console ID (IDPS) from the console's own tools. It is 16 bytes, saved as `idps.bin` or shown as 32 hex characters.
+4. Put the `.rif`, `act.dat` and `idps.bin` in the folder you point setup at. Or leave `idps.bin` out and type the 32 characters into the Console ID box on the Set up tab, or pass `--idps <32 hex characters>` on the command line. You can also point setup at a copy of the whole `dev_hdd0` folder.
+
+Setup then derives the same license key a `.rap` gives. If a `.rap` is also in the folder, setup uses the `.rap`. The `act.dat` must come from the console that made the `.rif`.
+
+Setup stops with a plain message in these cases:
+
+| Message | Fix |
+| --- | --- |
+| `act.dat is missing (it sits next to the .rif in exdata)` | Copy `act.dat` from the same exdata folder as the `.rif` |
+| `Console license found but no console ID` | Put `idps.bin` in the folder, or type the ID |
+| `The console ID does not open this act.dat` | The ID is wrong, or `act.dat` came from another console |
+| `This .rif is for a different game (content ID ...)` | Use the `.rif` named `UP9000-NPUA80864_00-0000111122223333.rif` |
+
+Treat the console ID like a password. Setup reads it on your PC only and never writes it into the install.
 
 ## Steps
 

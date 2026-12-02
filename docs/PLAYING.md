@@ -21,6 +21,10 @@ Keep the layout as it is: the launcher sits next to `HotShotsGolfRecomp.exe`, an
 
 Saves, caches and logs stay in this folder (`hdd0`, `hdd1`, `savedata`, `cache`, `logs`). Delete the folder to remove everything.
 
+## Own the game on a PS3 console
+
+If the game exists only on a real PS3, copy off the installed game folder (`dev_hdd0/game/NPUA80864`) or its `.pkg` files, plus the `.rif` and `act.dat` from `dev_hdd0/home/<user>/exdata`. Put them in the setup folder with the console ID (IDPS) as an `idps.bin` file, or type the 32 hex characters into the Console ID box on the Set up tab. The console's own tools show the ID. Setup uses these in place of a `.rap`. [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) has the steps and the error messages.
+
 ## What setup builds
 
 Setup reads each package by its contents, so file names do not matter, and it checks every decrypted program against a known hash. It writes these next to the launcher:

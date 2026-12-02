@@ -3,6 +3,7 @@
 
 usage: hsg_setup.py --setup <folder with .pkg and .rap files, an RPCS3 folder, or an unpacked game folder> <install dir>
                     [--edition us|ult|auto] [--dev-flash <real dev_flash>] [--keep-staging]
+                    [--idps <32 hex characters>]
 
 (also reachable as `HotShotsGolfLauncher.exe --setup ...`)
 
@@ -10,6 +11,9 @@ What it does
   1. Scans the folder (recursively) for .pkg and .rap files. A package is identified by the
      content ID in its header and the TITLE_ID, CATEGORY and version in its PARAM.SFO, never
      by its file name.
+     The license is the game's .rap, or, for a game bought on a PS3 console, its .rif and act.dat
+     (from exdata) plus the console's ID (IDPS: an idps.bin in the folder, or --idps). A .rap wins
+     when both are there.
   2. US (World Invitational 1.03): extracts the 1.00 base to <install>/game, lays the 1.01 and
      1.02 data into <install>/hdd0/game/NPUA80864/USRDIR, decrypts the newest EBOOT.BIN to
      <install>/EBOOT.elf and checks its SHA-256.
@@ -72,6 +76,18 @@ class MissingRap(SetupError):
 
 class BadRap(SetupError):
     """A .rap with the right name that does not decrypt the program."""
+
+
+class BadConsole(SetupError):
+    """A console license (.rif + act.dat + console ID) that does not decrypt the program."""
+
+
+MSG_NO_ACTDAT = "act.dat is missing (it sits next to the .rif in exdata)."
+MSG_BAD_IDPS = ("The console ID does not open this act.dat (wrong IDPS, or act.dat from another "
+                "console).")
+MSG_NO_IDPS = ("Console license found but no console ID: put idps.bin in the folder or type the ID "
+               "(32 hex characters) in the Console ID box.")
+RIF_SIZE, ACTDAT_SIZE = 0x98, 0x1038
 
 
 # ---------------------------------------------------------------------------- keys
@@ -368,11 +384,29 @@ def _rap_dirs_near(game_path):
     return out
 
 
-def scan_all(folder, max_depth=8, max_entries=400000):
+def _idps_from_file(path):
+    """The console ID in an idps.bin (16 raw bytes) or a text file of 32 hex characters, else None."""
+    try:
+        with open(path, "rb") as f:
+            b = f.read(200)
+        if len(b) == 16:
+            return b
+        return parse_idps(b.decode("ascii", "strict")) if len(b) <= 80 else None
+    except (OSError, UnicodeDecodeError, SetupError):
+        return None
+
+
+def scan_all(folder, max_depth=8, max_entries=400000, extra=None):
     """Look through a folder (and its subfolders) for everything setup can use.
     -> (list of PkgInfo, list of rap paths, list of damaged .pkg paths, list of Installed games).
-    An unpacked game folder is recorded and not searched inside."""
+    An unpacked game folder is recorded and not searched inside.
+    extra, when a dict, also receives the console license files: "rifs", "actdats" (lists of paths)
+    and "idps" (list of 16-byte console IDs found in idps.bin files)."""
     pkgs, raps, bad, games = [], [], [], []
+    if extra is not None:
+        extra.setdefault("rifs", [])
+        extra.setdefault("actdats", [])
+        extra.setdefault("idps", [])
     seen = 0
 
     def add_rap(full):
@@ -381,6 +415,23 @@ def scan_all(folder, max_depth=8, max_entries=400000):
                 raps.append(full)
         except OSError:
             pass
+
+    def add_console(full):
+        if extra is None:
+            return
+        low = os.path.basename(full).lower()
+        try:
+            size = os.path.getsize(full)
+        except OSError:
+            return
+        if low.endswith(".rif") and size == RIF_SIZE and full not in extra["rifs"]:
+            extra["rifs"].append(full)
+        elif low == "act.dat" and size == ACTDAT_SIZE and full not in extra["actdats"]:
+            extra["actdats"].append(full)
+        elif low in ("idps.bin", "idps", "idps.txt") and size <= 80:
+            v = _idps_from_file(full)
+            if v and v not in extra["idps"]:
+                extra["idps"].append(v)
 
     for dp, dn, fn in os.walk(folder):
         seen += len(fn) + len(dn)
@@ -393,6 +444,8 @@ def scan_all(folder, max_depth=8, max_entries=400000):
                     for n in sorted(os.listdir(d)):
                         if n.lower().endswith(".rap"):
                             add_rap(os.path.join(d, n))
+                        else:
+                            add_console(os.path.join(d, n))
             continue
         dn[:] = sorted(d for d in dn if d.lower() not in _SKIP_DIRS)
         if len(os.path.relpath(dp, folder).split(os.sep)) >= max_depth or seen > max_entries:
@@ -408,6 +461,8 @@ def scan_all(folder, max_depth=8, max_entries=400000):
                     bad.append(full)
             elif low.endswith(".rap"):
                 add_rap(full)
+            else:
+                add_console(full)
     return dedupe(pkgs), raps, bad, games
 
 
@@ -454,6 +509,121 @@ def rap_to_klic(rap):
     return bytes(key)
 
 
+def parse_idps(value):
+    """The console ID (IDPS) as 16 bytes, from bytes or from 32 hex characters (spaces and a 0x
+    prefix are ignored). Returns None for an empty value; raises SetupError for a malformed one."""
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        if len(value) == 16:
+            return bytes(value)
+        value = bytes(value).decode("ascii", "replace")
+    t = "".join(str(value).split())
+    if t[:2].lower() == "0x":
+        t = t[2:]
+    if not t:
+        return None
+    if len(t) != 32 or any(c not in "0123456789abcdefABCDEF" for c in t):
+        raise SetupError("The console ID (IDPS) must be 32 hex characters (16 bytes); got %d characters."
+                         % len(t))
+    return bytes.fromhex(t)
+
+
+def rif_to_klic(rif, actdat, idps):
+    """Console license -> 16-byte licensee key: the PS3's own act.dat chain.
+    rif is the 0x98-byte .rif, actdat the 0x1038-byte act.dat, idps the 16-byte console ID.
+    Returns None when the key index in the .rif is out of range (a wrong console ID or act.dat)."""
+    idx_blk = AES.new(_kb("np_rif_key"), AES.MODE_ECB).decrypt(rif[0x40:0x50])
+    idx = struct.unpack(">I", idx_blk[12:16])[0]
+    if idx > 127:
+        return None
+    console_key = AES.new(idps, AES.MODE_ECB).encrypt(_kb("np_idps_const"))
+    act_key = AES.new(console_key, AES.MODE_ECB).decrypt(actdat[0x10 + 16 * idx:0x20 + 16 * idx])
+    return AES.new(act_key, AES.MODE_ECB).decrypt(rif[0x50:0x60])
+
+
+def rif_content_id(rif):
+    return rif[0x10:0x40].split(b"\0")[0].decode("ascii", "replace")
+
+
+class Licenses:
+    """Everything setup can turn into a licensee key: .rap files, and console licenses (.rif files
+    with their act.dat and the console ID). A .rap wins when both exist. Calling it with a content ID
+    returns the .rap bytes (the old lookup); candidates() gives the keys to try in order."""
+
+    def __init__(self, raps=(), rifs=(), actdats=(), idps=None):
+        self.raps, self.rifs, self.actdats = list(raps), list(rifs), list(actdats)
+        self.idps = parse_idps(idps)
+        self.files = list(self.raps)          # MissingRap lists these
+        self.last = None                      # "rap" or "rif": which kind candidates() tried last
+
+    def __bool__(self):
+        return bool(self.raps or self.rifs)
+
+    def __iter__(self):
+        return iter(self.raps)
+
+    def __call__(self, cid):
+        for r in self.raps:
+            if os.path.splitext(os.path.basename(r))[0].lower() == cid.lower():
+                with open(r, "rb") as f:
+                    return f.read(16)
+        return None
+
+    def _rifs(self):
+        out = []
+        for p in self.rifs:
+            try:
+                with open(p, "rb") as f:
+                    b = f.read(RIF_SIZE + 1)
+            except OSError:
+                continue
+            if len(b) == RIF_SIZE:
+                out.append((p, b))
+        return out
+
+    def _actdat_for(self, rif_path):
+        near = [a for a in self.actdats if os.path.dirname(a) == os.path.dirname(rif_path)]
+        for a in near + [a for a in self.actdats if a not in near]:
+            try:
+                with open(a, "rb") as f:
+                    b = f.read(ACTDAT_SIZE + 1)
+            except OSError:
+                continue
+            if len(b) == ACTDAT_SIZE:
+                return b
+        return None
+
+    def candidates(self, cid):
+        """-> [(kind, klic)] to try for this content ID, the .rap first. Raises a plain SetupError
+        when there is nothing to try and a console license is why."""
+        out = []
+        rap = self(cid)
+        if rap is not None:
+            out.append(("rap", rap_to_klic(rap)))
+        rifs = self._rifs()
+        mine = [(p, b) for p, b in rifs if rif_content_id(b).lower() == cid.lower()]
+        problem = None
+        if rifs and not mine and not self.raps:
+            raise SetupError("This .rif is for a different game (content ID %s). The program needs %s."
+                             % (rif_content_id(rifs[0][1]), cid))
+        for p, b in mine:
+            act = self._actdat_for(p)
+            if act is None:
+                problem = problem or SetupError(MSG_NO_ACTDAT)
+            elif self.idps is None:
+                problem = problem or SetupError(MSG_NO_IDPS)
+            else:
+                k = rif_to_klic(b, act, self.idps)
+                if k is None:
+                    problem = problem or BadConsole(MSG_BAD_IDPS)
+                else:
+                    out.append(("rif", k))
+        if not out and problem:
+            raise problem
+        return out
+
+
 class SelfInfo:
     pass
 
@@ -497,22 +667,37 @@ def decrypt_self(data, rap_lookup=None):
     ks = next((e for e in k[table] if e["revision"] == si.rev), None)
     if ks is None:
         raise SetupError("No key for this executable (revision 0x%04x)." % si.rev)
-    mi = bytearray(data[si.meta + 0x20:si.meta + 0x60])
+    mi0 = bytes(data[si.meta + 0x20:si.meta + 0x60])
+    tries = [None]
+    kinds = ["free"]
     if si.npd:
         lic, cid = si.npd
         if lic in (1, 2):
-            rap = rap_lookup(cid) if rap_lookup else None
-            if rap is None:
-                raise MissingRap(cid, getattr(rap_lookup, "files", ()))
-            klic = rap_to_klic(rap)
+            if hasattr(rap_lookup, "candidates"):
+                cands = rap_lookup.candidates(cid)
+                if not cands:
+                    raise MissingRap(cid, rap_lookup.files)
+                kinds, tries = [c[0] for c in cands], [c[1] for c in cands]
+            else:
+                rap = rap_lookup(cid) if rap_lookup else None
+                if rap is None:
+                    raise MissingRap(cid, getattr(rap_lookup, "files", ()))
+                kinds, tries = ["rap"], [rap_to_klic(rap)]
         elif lic == 3:
-            klic = bytes.fromhex(k["np_klic_free"])
+            kinds, tries = ["free"], [bytes.fromhex(k["np_klic_free"])]
         else:
             raise SetupError("Unknown license type %d in the executable." % lic)
-        npkey = AES.new(_kb("np_klic_key"), AES.MODE_ECB).decrypt(klic)
-        mi = bytearray(AES.new(npkey, AES.MODE_CBC, iv=b"\0" * 16).decrypt(bytes(mi)))
-    mi = AES.new(bytes.fromhex(ks["erk"]), AES.MODE_CBC, iv=bytes.fromhex(ks["riv"])).decrypt(bytes(mi))
-    if mi[16] != 0 or mi[48] != 0:
+    for kind, klic in zip(kinds, tries):
+        mi = mi0
+        if klic is not None:
+            npkey = AES.new(_kb("np_klic_key"), AES.MODE_ECB).decrypt(klic)
+            mi = AES.new(npkey, AES.MODE_CBC, iv=b"\0" * 16).decrypt(mi)
+        mi = AES.new(bytes.fromhex(ks["erk"]), AES.MODE_CBC, iv=bytes.fromhex(ks["riv"])).decrypt(bytes(mi))
+        if mi[16] == 0 and mi[48] == 0:
+            break
+    else:
+        if kinds[-1] == "rif":
+            raise BadConsole(MSG_BAD_IDPS)
         raise BadRap("Could not decrypt the program: the .rap does not match it. It is damaged, or it is "
                      "not the one from the purchase of this game. Use the original UP9000-NPUA80864_00-"
                      "0000111122223333.rap (16 bytes).")
@@ -570,7 +755,10 @@ def sha256_file(path):
 
 def make_rap_lookup(raps):
     """content ID -> rap bytes, by the rap's file name (the way a PS3 names it); a lone .rap is the
-    fallback when no name matches."""
+    fallback when no name matches. A Licenses object passes through."""
+    if isinstance(raps, Licenses):
+        return raps
+
     def look(cid):
         for r in raps:
             if os.path.splitext(os.path.basename(r))[0].lower() == cid.lower():
@@ -691,8 +879,8 @@ def setup_us(pkgs, raps, dest, log, dev_flash=None, games=()):
         miss.append("Update 1.03 is missing: it holds the program (%s). Add "
                     "UP9000-%s_00-0000111122223333-A0103-V0100-PE.pkg." % (found, US_TITLE))
     if not raps:
-        miss.append("The game's license file, UP9000-%s_00-0000111122223333.rap (16 bytes, from your own purchase)."
-                    % US_TITLE)
+        miss.append("The game's license file, UP9000-%s_00-0000111122223333.rap (16 bytes, from your own purchase), "
+                    "or from a PS3 console its .rif and act.dat from exdata plus the console ID (IDPS)." % US_TITLE)
     if miss:
         raise SetupError("US setup is missing:\n  - " + "\n  - ".join(miss))
     # Decrypt the program first: it is the cheap step that proves the licence and packages fit.
@@ -830,7 +1018,7 @@ def _no_game_message(src, games, bad_notes):
     return "\n".join(lines + bad_notes)
 
 
-def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log=print):
+def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log=print, idps=None):
     """The whole flow. Returns 0 on success, 2 on a plain user-facing failure.
 
     src is a folder of .pkg and .rap files, an RPCS3 folder (or its dev_hdd0), or an unpacked game
@@ -843,13 +1031,22 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
                              "files, or drop it on the launcher window." % src)
         load_keys()
         log("[scan] looking in %s" % src)
-        pkgs, raps, bad, games = scan_all(src)
+        extra = {}
+        pkgs, raps, bad, games = scan_all(src, extra=extra)
+        typed = parse_idps(idps)
+        if typed is None and extra["idps"]:
+            if len(extra["idps"]) > 1:
+                log("[scan] more than one console ID file found; using the first (%d found)" % len(extra["idps"]))
+            typed = extra["idps"][0]
+        raps = Licenses(raps, extra["rifs"], extra["actdats"], typed)
         for i in pkgs:
             log("[scan] %s" % i.short())
         for g in games:
             log("[scan] game folder %s" % g.short())
-        for r in raps:
+        for r in raps.raps + raps.rifs + raps.actdats:
             log("[scan] license file %s" % os.path.basename(r))
+        if typed is not None and (raps.rifs or raps.actdats):
+            log("[scan] console ID given")
         for b in bad:
             note = diagnose_pkg(b) or ("%s is damaged or not a PS3 package." % os.path.basename(b))
             bad_notes.append(note)
@@ -900,8 +1097,11 @@ def main(argv=None):
     ap.add_argument("--edition", choices=("auto", "us", "ult", "both"), default="auto")
     ap.add_argument("--dev-flash", help="a real dev_flash folder, if you have one (fonts are copied from it)")
     ap.add_argument("--keep-staging", action="store_true")
+    ap.add_argument("--idps", help="console ID for a .rif license from a PS3 console: 32 hex characters "
+                                   "(or put idps.bin in the folder)")
     a = ap.parse_args(argv)
-    return run_setup(a.src, a.dest, a.edition, a.dev_flash, a.keep_staging, log=lambda s: print(s, flush=True))
+    return run_setup(a.src, a.dest, a.edition, a.dev_flash, a.keep_staging, log=lambda s: print(s, flush=True),
+                     idps=a.idps)
 
 
 if __name__ == "__main__":

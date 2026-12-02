@@ -372,5 +372,165 @@ class RealDecrypt(unittest.TestCase):
         self.assertIn("the .rap does not match it", str(c.exception))
 
 
+# ---------------------------------------------------------------- console license (.rif + act.dat + IDPS)
+# No real console files exist here. The tests run the derivation forward: they take the licensee key the
+# real .rap yields, encrypt it into a .rif and act.dat under a made-up console ID, then run setup's
+# backward derivation. The made-up values live only in memory and temp folders, never in git.
+FAKE_IDPS = hashlib.sha256(b"synthetic console id for tests").digest()[:16]
+NPUA = "UP9000-NPUA80864_00-0000111122223333"
+
+
+def make_console_set(folder, klic, idps=FAKE_IDPS, cid=NPUA, idx=37, with_actdat=True, name=None):
+    from Crypto.Cipher import AES
+    os.makedirs(folder, exist_ok=True)
+    console_key = AES.new(idps, AES.MODE_ECB).encrypt(S._kb("np_idps_const"))
+    table = bytearray(hashlib.sha256(b"filler").digest() * 64)[:0x800]      # unused slots: noise
+    act_key = hashlib.sha256(b"act key").digest()[:16]
+    table[16 * idx:16 * idx + 16] = AES.new(console_key, AES.MODE_ECB).encrypt(act_key)
+    act = b"\0\0\0\1" + b"\0" * 12 + bytes(table) + b"\xAA" * 0x800 + b"\0" * 0x28
+    rif = bytearray(S.RIF_SIZE)
+    rif[0:4] = b"\0\0\0\1"
+    rif[0x10:0x10 + len(cid)] = cid.encode()
+    blk = b"\x55" * 12 + struct.pack(">I", idx)
+    rif[0x40:0x50] = AES.new(S._kb("np_rif_key"), AES.MODE_ECB).encrypt(blk)
+    rif[0x50:0x60] = AES.new(act_key, AES.MODE_ECB).encrypt(klic)
+    rp = os.path.join(folder, name or cid + ".rif")
+    with open(rp, "wb") as f:
+        f.write(bytes(rif))
+    ap = os.path.join(folder, "act.dat")
+    if with_actdat:
+        with open(ap, "wb") as f:
+            f.write(act)
+    return rp, ap
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class ConsoleLicense(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.klic = hashlib.sha256(b"a licensee key").digest()[:16]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_derivation_round_trip(self):
+        rif, act = make_console_set(self.d, self.klic)
+        got = S.rif_to_klic(open(rif, "rb").read(), open(act, "rb").read(), FAKE_IDPS)
+        self.assertEqual(got, self.klic)
+
+    def test_wrong_idps_gives_another_key(self):
+        rif, act = make_console_set(self.d, self.klic)
+        got = S.rif_to_klic(open(rif, "rb").read(), open(act, "rb").read(), b"\x07" * 16)
+        self.assertNotEqual(got, self.klic)
+
+    def test_idps_forms(self):
+        self.assertEqual(S.parse_idps(FAKE_IDPS.hex()), FAKE_IDPS)
+        self.assertEqual(S.parse_idps(" 0x" + FAKE_IDPS.hex().upper() + "\n"), FAKE_IDPS)
+        self.assertEqual(S.parse_idps(FAKE_IDPS), FAKE_IDPS)
+        self.assertIsNone(S.parse_idps(""))
+        for bad in ("abc", "zz" * 16, "00" * 17):
+            with self.assertRaises(S.SetupError):
+                S.parse_idps(bad)
+
+    def test_message_act_dat_missing(self):
+        rif, _ = make_console_set(self.d, self.klic, with_actdat=False)
+        lic = S.Licenses([], [rif], [], FAKE_IDPS)
+        with self.assertRaises(S.SetupError) as c:
+            lic.candidates(NPUA)
+        self.assertIn("act.dat is missing (it sits next to the .rif in exdata)", str(c.exception))
+
+    def test_message_no_console_id(self):
+        rif, act = make_console_set(self.d, self.klic)
+        lic = S.Licenses([], [rif], [act], None)
+        with self.assertRaises(S.SetupError) as c:
+            lic.candidates(NPUA)
+        self.assertIn("Console license found but no console ID: put idps.bin in the folder or type the ID",
+                      str(c.exception))
+
+    def test_message_rif_for_a_different_game(self):
+        other = "UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP"
+        rif, act = make_console_set(self.d, self.klic, cid=other)
+        lic = S.Licenses([], [rif], [act], FAKE_IDPS)
+        with self.assertRaises(S.SetupError) as c:
+            lic.candidates(NPUA)
+        self.assertIn("This .rif is for a different game (content ID %s)" % other, str(c.exception))
+
+    def test_scan_finds_a_copied_exdata_folder_and_idps_file(self):
+        ex = os.path.join(self.d, "dev_hdd0", "home", "00000001", "exdata")
+        make_console_set(ex, self.klic)
+        with open(os.path.join(self.d, "idps.bin"), "wb") as f:
+            f.write(FAKE_IDPS)
+        for start in (self.d, ex):
+            extra = {}
+            S.scan_all(start, extra=extra)
+            self.assertEqual([os.path.basename(x) for x in extra["rifs"]], [NPUA + ".rif"], start)
+            self.assertEqual([os.path.basename(x) for x in extra["actdats"]], ["act.dat"], start)
+        extra = {}
+        S.scan_all(self.d, extra=extra)
+        self.assertEqual(extra["idps"], [FAKE_IDPS])
+
+    def test_scan_reads_a_hex_text_idps(self):
+        with open(os.path.join(self.d, "idps.txt"), "w") as f:
+            f.write(FAKE_IDPS.hex().upper() + "\n")
+        extra = {}
+        S.scan_all(self.d, extra=extra)
+        self.assertEqual(extra["idps"], [FAKE_IDPS])
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class ConsoleLicenseReal(unittest.TestCase):
+    """The real 1.03 EBOOT.BIN through a synthetic console license built from the real .rap's key."""
+
+    def setUp(self):
+        if not os.path.isfile(RAP):
+            self.skipTest("rap not present")
+        f = [p for p in glob.glob(US_UPD + "/*.pkg") if "-A0103-" in p]
+        if not f:
+            self.skipTest("package not present")
+        pk = S.Pkg(f[0])
+        try:
+            self.blob = pk.read("USRDIR/EBOOT.BIN")
+        finally:
+            pk.close()
+        self.klic = S.rap_to_klic(open(RAP, "rb").read(16))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.rif, self.act = make_console_set(os.path.join(self.d, "exdata"), self.klic)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_console_license_decrypts_to_the_known_program(self):
+        lic = S.Licenses([], [self.rif], [self.act], FAKE_IDPS)
+        elf = S.decrypt_self(self.blob, lic)
+        self.assertEqual(S.sha256_hex(elf), S.KNOWN["us103"])
+
+    def test_idps_as_hex_text(self):
+        lic = S.Licenses([], [self.rif], [self.act], FAKE_IDPS.hex())
+        self.assertEqual(S.sha256_hex(S.decrypt_self(self.blob, lic)), S.KNOWN["us103"])
+
+    def test_message_wrong_console_id(self):
+        lic = S.Licenses([], [self.rif], [self.act], b"\x07" * 16)
+        with self.assertRaises(S.BadConsole) as c:
+            S.decrypt_self(self.blob, lic)
+        self.assertIn("The console ID does not open this act.dat (wrong IDPS, or act.dat from another console)",
+                      str(c.exception))
+
+    def test_rap_is_preferred_over_a_console_license(self):
+        # the console set has the wrong ID, so it would fail; the .rap must be used first
+        lic = S.Licenses([RAP], [self.rif], [self.act], b"\x07" * 16)
+        self.assertEqual(S.sha256_hex(S.decrypt_self(self.blob, lic)), S.KNOWN["us103"])
+        self.assertEqual(lic.candidates(NPUA)[0][0], "rap")
+
+    def test_scan_then_decrypt_from_a_copied_exdata_folder(self):
+        with open(os.path.join(self.d, "idps.bin"), "wb") as f:
+            f.write(FAKE_IDPS)
+        extra = {}
+        _p, raps, _b, _g = S.scan_all(self.d, extra=extra)
+        lic = S.Licenses(raps, extra["rifs"], extra["actdats"], extra["idps"][0])
+        self.assertEqual(S.sha256_hex(S.decrypt_self(self.blob, lic)), S.KNOWN["us103"])
+
+
 if __name__ == "__main__":
     unittest.main()
