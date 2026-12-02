@@ -4,8 +4,18 @@ A native PC (Windows) port of the PS3 game Hot Shots Golf: World Invitational (U
 
 **It is playable.** The port targets the official update 1.03, with the Ultimate Edition as a second build. It boots, shows the menus and plays full rounds with a keyboard or an Xbox-style controller. It runs at any resolution, including 1440p and 4K, with ultrawide support, HD texture packs and opt-in frame rates up to 240 FPS on the course, and an Ultimate Edition (the Japanese 1.27 build with English text). Intro and replay movies play through the video decoder built into Windows.
 
-You must own the game. The game's code and data belong to Sony and Clap Hanz, and this project distributes no game files. See [Playing](#playing) for what you supply.
-**[Release downloads](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/releases)** · [Playing and setup requirements](#playing). The zip includes the launcher and game programs; bring your own game files.
+## Start here
+
+**What you need.** Windows 10 or 11 (64-bit), a D3D12 graphics card, and your own copy of the game: the US PSN download, `NPUA80864`, as two files, the 1.00 `.pkg` and its `.rap` license. The game's code and data belong to Sony and Clap Hanz. This project distributes no game files, cannot supply them, does not link to downloads and will not help you find them.
+
+**Where to start.**
+
+1. Download the zip from the [latest release](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/releases/latest) and unzip it to a folder you own (not Program Files).
+2. Not sure what the `.pkg` and `.rap` are, or which copy works? Read [Get your game files](docs/INSTALL.md#get-your-game-files).
+3. Run `HotShotsGolfLauncher.exe` and use its Set up tab. It downloads the free updates from Sony's server itself.
+4. Windows may warn that it protected your PC, because the programs are not code-signed: see [Windows warnings](docs/INSTALL.md#windows-warnings). Questions are answered in the [FAQ](docs/FAQ.md).
+
+[Playing](#playing) has the details. The zip includes the launcher and game programs; bring your own game files.
 
 ![The title screen at 3440x1440 with the expanded ultrawide view, showing Ver.1.03](docs/images/title-ultrawide-2026-11-22.png)
 
@@ -51,7 +61,7 @@ Captured from test runs of the Ultimate Edition on 2026-11-24.
 
 ## Status
 
-Updated 2026-11-24.
+This table describes the current release, v0.4.4. Game version and features are as of that release.
 
 | Area | State |
 | --- | --- |
@@ -63,11 +73,11 @@ Updated 2026-11-24.
 | Shadows | Opt-in sharper shadow maps (`RSX_SHADOW_SCALE`) |
 | Timing and stability | 59.94 Hz timing, cuts to shader-compile stutter, and no "Not Responding" freezes during render stalls |
 | Ultimate unlocks | Launcher setting for the Ultimate Edition: Original, Grind (earn capsule tickets in Challenge mode, spend them in the offline capsule machine) or Unlock all (15 rare characters at 7 stars with gacha outfits). English capsule screens and name plates; ticket rate 0.5x, 1x or 2x; separate saves per mode. Ticket totals appear on the round results panel and the Shop help bar |
-| Launcher | `HotShotsGolfLauncher.exe`: a standalone settings window with an edition picker, Ultimate data setup, Unlocks mode and ticket rate, HD texture option and save profiles. No Python needed. Settings are in `hsg_settings.json` and logs go to `logs/` |
-| Input | Xbox-style controllers (XInput) and the keyboard |
+| Launcher | `HotShotsGolfLauncher.exe`: a standalone settings window with an edition picker, Ultimate data setup, Unlocks mode and ticket rate, HD texture option and save profiles. No Python needed. Settings are in `hsg_settings.json`. Setup and game logs go to `logs/`, and the window has Copy diagnostics and Open logs folder buttons |
+| Input | Xbox-style controllers (XInput) and the keyboard. PlayStation pads work through Steam Input or DS4Windows |
 | Audio | The mixer produces sound |
 | Intro and replay movies | Play (Windows H.264 decoder). `HSG_MOVIES=0` skips them |
-| Known gaps | First-time shader compiles still pause on a cold cache. Some visuals have not been compared with a real PS3 |
+| Known gaps | First-time shader compiles still pause on a cold cache. Some visuals have not been compared with a real PS3. Online play does not work. Steam Deck, Linux, and AMD and Intel graphics cards are untested. The console-license and Japanese PSN (`NPJA00086`) setup routes have not been tried with real files |
 
 Details and evidence are in [docs/STATUS.md](docs/STATUS.md), [docs/MODERN-PC-ROADMAP.md](docs/MODERN-PC-ROADMAP.md) and [docs/orchestration/STATE.md](docs/orchestration/STATE.md).
 
@@ -80,10 +90,11 @@ The release zip (`HotShotsGolfRecomp-<version>-win64.zip`) holds the launcher an
 - `HotShotsGolfLauncher.exe`: a settings window that starts the game. It needs no Python.
 - `HotShotsGolfRecomp.exe`: the US 1.03 game, about 264 MB, no extra DLLs.
 - `ultimate/HotShotsGolfRecomp.exe`: the Ultimate Edition (Japanese 1.27 with English text).
+- `fonts/`, `LICENSE`, `PLAYING.md`, `THIRD_PARTY_NOTICES.md` and `docs/` (`CLI.md`, `INSTALL.md`, `FAQ.md`).
 
 **What you supply**
 
-One folder holding two files from your own copy of the game: the `.pkg` for the 1.00 game and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) downloads the free official updates from Sony's update server and checks each against a pinned SHA-256, reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details.
+One folder holding two files from your own copy of the game: the `.pkg` for the 1.00 game and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) downloads the free official updates from Sony's update server and checks each against a pinned SHA-256, reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details, including [Get your game files](docs/INSTALL.md#get-your-game-files) (what the `.pkg` and `.rap` are, which copy works) and the table of [setup messages](docs/INSTALL.md#when-it-does-not-start). If something goes wrong, the launcher's **Copy diagnostics** and **Open logs folder** buttons and the logs in `logs/` are what to send with a bug report; short answers are in the [FAQ](docs/FAQ.md).
 
 **Ultimate Edition.** Setup also downloads the Japanese disc game's updates 01.01 to 01.27 (1.73 GB) and builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
 
@@ -106,7 +117,7 @@ One folder holding two files from your own copy of the game: the `.pkg` for the 
 
 **Needs.** Windows 10 or 11 on x86-64, a D3D12 GPU, and about 4 GB of free disk space for the game files, saves and caches. No minimum CPU, GPU or RAM has been tested; it was developed on a high-end Windows 11 PC. The first run on a new shader cache pauses while shaders compile.
 
-**Known gaps.** First-time shader compiles can still pause on a cold cache. Some visuals have not been compared with a real PS3.
+**Known gaps.** First-time shader compiles can still pause on a cold cache. Some visuals have not been compared with a real PS3. Online play does not work. Steam Deck, Linux, and AMD and Intel graphics cards have not been tested.
 
 ## Controls
 
@@ -130,7 +141,7 @@ The keyboard is used when no controller is connected, and only while the game wi
 
 ## What is not in this repository
 
-No game files. No packages, no decrypted executables, no assets, no licenses or keys, no lifted game code, no shader microcode. You supply your own copy of the game, and the pipeline generates everything else on your machine.
+No game files. No packages, no decrypted executables, no assets, no licenses, no lifted game code, no shader microcode. The launcher exe embeds the public PS3 decryption keys. You supply your own copy of the game, and the pipeline generates everything else on your machine.
 
 ## Game version
 
@@ -152,10 +163,10 @@ Most players should use the release zip. To build it yourself you need Windows 1
 
 The lift writes about 2.3 GB of C++ and the first build takes a long time. Later runs skip stages whose inputs have not changed. The executable is written to `build/official-1.03/`.
 
-## Release goals
+## Project goals
 
-1. Ready-to-run executables with a standalone settings launcher. Players do not build anything. Done since v0.2.0.
-2. Portable by default. Every file stays in the executable's folder, so deleting the folder removes the game. Done.
+1. Ready-to-run executables with a standalone settings launcher. Players do not build anything.
+2. Portable by default. Every file stays in the executable's folder, so deleting the folder removes the game.
 3. A command-line flag for every setting. See [docs/CLI.md](docs/CLI.md).
 
 ## Credits
@@ -165,4 +176,4 @@ The lift writes about 2.3 GB of C++ and the first build takes a long time. Later
 
 ## License
 
-The code in this repository is MIT licensed. See [LICENSE](LICENSE). The game is not covered by that license and is not distributed here.
+The code in this repository is MIT licensed. See [LICENSE](LICENSE). The game is not covered by that license and is not distributed here. Other software this project uses or bundles (ps3recomp, the M PLUS 1p font, and the libraries inside the launcher exe) keeps its own license: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

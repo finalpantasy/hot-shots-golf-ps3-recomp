@@ -20,6 +20,7 @@ How an update is applied (modeled on the PS4 port's launcher)
   * HSG_UPDATE_API replaces the API base (default: the repository's GitHub API), for tests.
 """
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -124,26 +125,42 @@ def find_update(current=None):
             data = json.loads(resp.read().decode("utf-8"))
         except ValueError:
             raise UpdateError("The update server sent something that is not a release list.")
+        except (OSError, http.client.HTTPException) as e:
+            raise UpdateError("Could not read the release list from the update server (%s). "
+                              "Check your connection and try again." % (e or type(e).__name__))
     return pick_release(data, current or current_version())
 
 
 def download(url, dest, progress=None, limit=1 << 31):
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with _open(url, 60) as resp, open(dest, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        while True:
-            chunk = resp.read(1 << 20)
-            if not chunk:
-                break
-            done += len(chunk)
-            if done > limit:
-                raise UpdateError("The download is larger than expected. Stopped.")
-            out.write(chunk)
-            if progress:
-                progress(done, total)
-        if total and done != total:
-            raise UpdateError("The download stopped early (%d of %d bytes). Try again." % (done, total))
+    """Save url to dest. Every network or disk failure, a timeout and a short read become UpdateError."""
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with _open(url, 60) as resp, open(dest, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if done > limit:
+                    raise UpdateError("The download is larger than expected. Stopped.")
+                out.write(chunk)
+                if progress:
+                    progress(done, total)
+            if total and done != total:
+                raise UpdateError("The download stopped early (%d of %d bytes). Try again." % (done, total))
+    except UpdateError:
+        raise
+    except http.client.HTTPException as e:
+        raise UpdateError("The download was cut off (%s). Check your connection and try again." % (type(e).__name__,))
+    except TimeoutError:
+        raise UpdateError("The update server stopped answering. Check your connection and try again.")
+    except OSError as e:
+        raise UpdateError("The download failed (%s). Check your connection and that the folder has free "
+                          "space and can be written to, then try again." % e)
+    except ValueError as e:
+        raise UpdateError("The update server sent a bad reply (%s). Try again later." % e)
     return dest
 
 

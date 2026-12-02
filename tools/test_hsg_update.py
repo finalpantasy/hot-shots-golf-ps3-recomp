@@ -259,5 +259,52 @@ class Protection(unittest.TestCase):
             self.assertFalse(U.is_protected(rel), rel)
 
 
+class DownloadFailures(unittest.TestCase):
+    """Every way a download can break must come out as UpdateError, never a raw exception."""
+
+    def run_download(self, opener):
+        with tempfile.TemporaryDirectory() as d:
+            old = U._open
+            U._open = opener
+            try:
+                return U.download("https://example.invalid/x.zip", os.path.join(d, "sub", "x.zip"))
+            finally:
+                U._open = old
+
+    class Resp:
+        def __init__(self, chunks, length=None, exc=None):
+            self.chunks, self.exc = list(chunks), exc
+            self.headers = {"Content-Length": str(length) if length is not None else ""}
+
+        def read(self, n=-1):
+            if self.chunks:
+                return self.chunks.pop(0)
+            if self.exc:
+                raise self.exc
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def test_read_errors_become_update_errors(self):
+        import http.client
+        import socket
+        for exc in (http.client.IncompleteRead(b"ab"), socket.timeout("timed out"), ConnectionResetError("reset"),
+                    OSError("disk"), http.client.RemoteDisconnected("gone")):
+            with self.assertRaises(U.UpdateError, msg=repr(exc)):
+                self.run_download(lambda url, t=15, e=exc: self.Resp([b"abc"], exc=e))
+
+    def test_short_read_is_reported(self):
+        with self.assertRaises(U.UpdateError) as c:
+            self.run_download(lambda url, t=15: self.Resp([b"abc"], length=10))
+        self.assertIn("stopped early", str(c.exception))
+
+    def test_good_download_still_works(self):
+        self.assertTrue(self.run_download(lambda url, t=15: self.Resp([b"abc"], length=3)).endswith("x.zip"))
+
+
 if __name__ == "__main__":
     unittest.main()

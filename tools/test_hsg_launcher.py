@@ -149,6 +149,198 @@ class Dropped(unittest.TestCase):
         self.assertEqual(L.folder_from_paths(["Z:/does/not/exist"]), "")
 
 
+class SetupState(FolderBase):
+    def setUp(self):
+        super().setUp()
+        touch(os.path.join(self.dir, "game", "PARAM.SFO"))
+        self.state = os.path.join(self.dir, L.SETUP_STATE_NAME)
+
+    def ready(self):
+        return not L.needs_setup(L.load_settings(self.sf), self.sf)
+
+    def test_no_state_file_keeps_old_logic(self):
+        self.assertTrue(self.ready())
+        self.assertFalse(L.setup_unfinished(self.sf))
+
+    def test_running_state_is_not_ready(self):
+        touch(self.state, b'{"state": "running", "started": "2026-12-02T10:00:00"}')
+        self.assertFalse(self.ready())
+        self.assertTrue(L.setup_unfinished(self.sf))
+        self.assertEqual(L.setup_text(self.sf), "Setup did not finish last time. Run Set up again.")
+
+    def test_done_state_is_ready(self):
+        touch(self.state, b'{"state": "done", "finished": "2026-12-02T10:05:00", "editions": ["us"]}')
+        self.assertTrue(self.ready())
+        self.assertEqual(L.setup_text(self.sf), L.NEEDS_SETUP_TEXT)
+
+    def test_running_state_keeps_listed_editions_ready(self):
+        touch(self.state, b'{"state": "running", "editions": ["us"]}')
+        self.assertTrue(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+        self.assertTrue(L.setup_unfinished(self.sf))
+        self.assertEqual(L.setup_text(self.sf), L.DID_NOT_FINISH_TEXT)
+
+    def test_running_state_blocks_unlisted_editions(self):
+        touch(self.state, b'{"state": "running", "editions": ["ult"]}')
+        self.assertFalse(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+        touch(self.state, b'{"state": "running"}')
+        self.assertFalse(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+
+    def test_done_state_blocks_editions_it_does_not_list(self):
+        touch(self.state, b'{"state": "done", "editions": ["ult"]}')
+        self.assertFalse(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+        touch(self.state, b'{"state": "done", "editions": ["us", "ult"]}')
+        self.assertTrue(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+        touch(self.state, b'{"state": "done"}')
+        self.assertTrue(L.edition_ready(L.load_settings(self.sf), self.sf, "us"))
+
+    def test_setup_done_branch(self):
+        self.assertEqual(L.setup_done_branch(False, False)[2], 1)
+        self.assertEqual(L.setup_done_branch(True, False)[:3], (L.NEEDS_SETUP_TEXT, "#b00", 0))
+        self.assertEqual(L.setup_done_branch(False, True)[0], L.DID_NOT_FINISH_TEXT)
+
+    def test_unreadable_state_is_not_ready(self):
+        touch(self.state, b"{not json")
+        self.assertFalse(self.ready())
+
+
+class ZipAndWrite(unittest.TestCase):
+    def test_zip_paths(self):
+        for p in (r"C:\Users\x\AppData\Local\Temp\Temp1_HotShotsGolf.zip\HotShotsGolf",
+                  "C:/Temp/Temp1_game-v0.4.4-win64.zip/HotShotsGolf/launcher", "D:/dl/build.ZIP/inner"):
+            self.assertTrue(L.in_zip_path(p), p)
+        for p in (r"C:\Games\HotShotsGolf", "D:/zipped/stuff", "C:/a.zipper/b"):
+            self.assertFalse(L.in_zip_path(p), p)
+
+    def test_preflight_refuses_zip_and_allows_normal_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(L.setup_preflight(d, d), "")
+            self.assertEqual(L.setup_preflight(d, "C:/Temp/Temp1_x.zip/x"), L.IN_ZIP_TEXT)
+
+    def test_unwritable_folder_message(self):
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("tempfile.mkstemp", side_effect=PermissionError(13, "denied")):
+                msg = L.write_problem(d)
+            self.assertIn("denied access", msg)
+            self.assertIn("antivirus", msg)
+            with mock.patch("tempfile.mkstemp", side_effect=OSError(28, "No space left")):
+                self.assertIn("Free some space", L.write_problem(d))
+
+
+class Scrub(unittest.TestCase):
+    def test_home_and_user_are_replaced(self):
+        home = r"C:\Users\Pat Player"
+        text = ("path C:\\Users\\Pat Player\\Games\n"
+                "json C:\\\\Users\\\\Pat Player\\\\x\n"
+                "fwd c:/users/pat player/g\n"
+                "name Pat Player")
+        out = L.scrub_text(text, home, "Pat Player")
+        self.assertNotIn("Pat Player", out)
+        self.assertIn("%USERPROFILE%\\Games", out)
+        self.assertIn("%USERPROFILE%/g", out)
+        self.assertIn("name <user>", out)
+
+    def test_generic_users_path_and_env_are_scrubbed(self):
+        keys = ("USERPROFILE", "TEMP", "TMP", "USERNAME")
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ.update(USERPROFILE=r"C:\Users\Admin2", TEMP=r"D:\tmpx\Admin2", TMP=r"D:\tmpx",
+                              USERNAME="Admin2")
+            out = L.scrub_text(r"a C:\Users\JOHNSM~1\AppData\Temp\_MEI1 b C:\Users\Admin2\x c D:\tmpx\q",
+                               r"C:\Users\Pat", "Pat")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertNotIn("JOHNSM", out)
+        self.assertNotIn("Admin2", out)
+        self.assertIn("%USERPROFILE%\\AppData", out)
+
+    def test_users_path_name_with_spaces_goes_to_separator(self):
+        out = L.scrub_text(r"x C:\Users\Mary Ann Smith\AppData\y and C:/Users/Bo Peep/z", r"D:\h", "")
+        self.assertEqual(out, r"x %USERPROFILE%\AppData\y and %USERPROFILE%/z")
+
+    def test_users_path_stops_at_quotes_and_separators(self):
+        out = L.scrub_text(r"p 'C:\Users\bob', free 5 GB; D:\Users\al;x", r"D:\h", "")
+        self.assertEqual(out, r"p '%USERPROFILE%', free 5 GB; %USERPROFILE%;x")
+
+    def test_temp_outside_profile_is_left_alone(self):
+        keys = ("USERPROFILE", "TEMP", "TMP", "USERNAME")
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ.update(USERPROFILE=r"C:\Users\Pat", TEMP=r"D:\tmpx\work", TMP=r"D:\tmpx", USERNAME="Pat")
+            out = L.scrub_text(r"D:\tmpx\work\a and C:\Users\Pat\AppData\Local\Temp\b", r"C:\Users\Pat", "Pat")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(out, r"D:\tmpx\work\a and %USERPROFILE%\AppData\Local\Temp\b")
+
+    def test_common_word_user_names_are_not_scrubbed_as_words(self):
+        for u in ("us", "Ult", "game", "Admin", "ab"):
+            self.assertEqual(L.scrub_text("Editions ready: us, ult in game", r"D:\h", u),
+                             "Editions ready: us, ult in game")
+        self.assertEqual(L.scrub_text(r"C:\Users\game\x", r"C:\Users\game", "game"), r"%USERPROFILE%\x")
+
+    def test_user_name_inside_a_word_is_kept(self):
+        self.assertEqual(L.scrub_text("Patrick and Pat", r"C:\Users\Pat", "Pat"), "Patrick and <user>")
+
+
+class Pump(unittest.TestCase):
+    def test_status_after_diag_restores_only_the_gathering_line(self):
+        self.assertEqual(L.status_after_diag(L.GATHERING_TEXT, "old"), "old")
+        self.assertEqual(L.status_after_diag("Game started", "old"), "Game started")
+
+    def test_reschedule_survives_a_destroyed_root(self):
+        class Dead:
+            def after(self, *a):
+                raise RuntimeError("application has been destroyed")
+
+        class Live:
+            def after(self, *a):
+                self.a = a
+        self.assertFalse(L.reschedule(Dead(), 200, None))
+        self.assertTrue(L.reschedule(Live(), 200, None))
+
+    def test_raising_callback_does_not_stop_the_rest(self):
+        import queue
+        q, ran, logs = queue.Queue(), [], []
+
+        def bad():
+            raise RuntimeError("closed window")
+        q.put(lambda: ran.append(1))
+        q.put(bad)
+        q.put(lambda: ran.append(2))
+        L.run_queued(q, logs.append)
+        self.assertEqual(ran, [1, 2])
+        self.assertEqual(len(logs), 1)
+        self.assertTrue(q.empty())
+
+
+class Diagnostics(FolderBase):
+    def test_block_has_the_facts_and_no_user_name(self):
+        touch(os.path.join(self.dir, "game", "PARAM.SFO"))
+        touch(os.path.join(self.dir, "logs", "run-2026-12-02_10-00-00.log"), b"a\nb C:\\Users\\Pat\\x\n")
+        touch(os.path.join(self.dir, "logs", "setup-20261202-100000.log"), b"setup line\n")
+        with open(self.sf, "w", encoding="utf-8") as f:
+            f.write('{"note": "C:\\\\Users\\\\Pat\\\\saves"}')
+        out = L.diagnostics_text(self.sf, "9.9.9", gpus="Test GPU (driver 1.2)", home=r"C:\Users\Pat", user="Pat")
+        for want in ("launcher 9.9.9", "Windows:", "Editions ready: us", "no state file", "EBOOT.elf SHA-256",
+                     "jp127.elf SHA-256 (first 16): missing", "Test GPU (driver 1.2)", "setup line", "%USERPROFILE%"):
+            self.assertIn(want, out)
+        self.assertNotIn("Pat", out)
+
+    def test_setup_log_rotation_and_name(self):
+        f, path = L.open_setup_log(self.sf)
+        f.close()
+        self.assertRegex(os.path.basename(path), r"^setup-\d{8}-\d{6}\.log$")
+        self.assertEqual(os.path.dirname(path), L.logs_dir(self.sf))
+
+
 if __name__ == "__main__":
     unittest.main()
 

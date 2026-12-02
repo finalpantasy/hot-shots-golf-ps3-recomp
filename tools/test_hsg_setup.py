@@ -235,8 +235,10 @@ class PlainErrors(unittest.TestCase):
             text = self.run_setup()
         finally:
             S.decrypt_self = real
-        self.assertIn("This .rap is for a different game (content ID UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP)", text)
-        self.assertIn(CID + ".rap", text)
+        self.assertIn("The .rap in your folder (UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap) does not open this "
+                      "game's update", text)
+        self.assertNotIn("different game", text)
+        self.assertIn(CID, text)
 
     def test_unpacked_game_for_another_title(self):
         g = os.path.join(self.d, "src", "other")
@@ -343,17 +345,16 @@ class RealDecrypt(unittest.TestCase):
             S.decrypt_self(blob, S.make_rap_lookup([]))
         self.assertIn("UP9000-NPUA80864_00-0000111122223333.rap", str(c.exception))
 
-    def test_rap_with_another_name_says_different_game(self):
+    def test_renamed_real_rap_still_opens_the_program(self):
         if not os.path.isfile(RAP):
             self.skipTest("rap not present")
         blob = self.eboot(US_UPD, "0103")
         with tempfile.TemporaryDirectory() as d:
-            other = os.path.join(d, "UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap")
+            other = os.path.join(d, "my license (1).rap")
             with open(other, "wb") as f:
                 f.write(open(RAP, "rb").read())
-            with self.assertRaises(S.MissingRap) as c:
-                S.decrypt_self(blob, S.make_rap_lookup([other]))
-        self.assertIn("different game (content ID UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP)", str(c.exception))
+            elf = S.decrypt_self(blob, S.make_rap_lookup([other]))
+        self.assertEqual(S.sha256_hex(elf), S.KNOWN["us103"])
 
     def test_jp_127(self):
         elf = S.decrypt_self(self.eboot(JP_UPD, "0127"), S.make_rap_lookup([]))
@@ -369,7 +370,8 @@ class RealDecrypt(unittest.TestCase):
                 f.write(hashlib.md5(b"x").digest())
             with self.assertRaises(S.BadRap) as c:
                 S.decrypt_self(blob, S.make_rap_lookup([bad]))
-        self.assertIn("the .rap does not match it", str(c.exception))
+        self.assertIn("does not open this game's update", str(c.exception))
+        self.assertNotIn("different game", str(c.exception))
 
 
 # ---------------------------------------------------------------- console license (.rif + act.dat + IDPS)
@@ -530,6 +532,693 @@ class ConsoleLicenseReal(unittest.TestCase):
         _p, raps, _b, _g = S.scan_all(self.d, extra=extra)
         lic = S.Licenses(raps, extra["rifs"], extra["actdats"], extra["idps"][0])
         self.assertEqual(S.sha256_hex(S.decrypt_self(self.blob, lic)), S.KNOWN["us103"])
+
+
+# ---------------------------------------------------------------- license matching, plain errors, state file
+
+def make_npdrm_self(rap, cid=CID, pad=None):
+    """A minimal NPDRM SELF with no sections, whose key chain opens only with this 16-byte .rap."""
+    from Crypto.Cipher import AES
+    ks = S.load_keys()["self_npdrm"][0]
+    mi = bytearray(64)
+    mi[0:16] = b"M" * 16
+    mi[32:48] = b"I" * 16
+    if pad:
+        mi[pad[0]] = 1
+    npkey = AES.new(S._kb("np_klic_key"), AES.MODE_ECB).decrypt(S.rap_to_klic(rap))
+    step = AES.new(bytes.fromhex(ks["erk"]), AES.MODE_CBC, iv=bytes.fromhex(ks["riv"])).encrypt(bytes(mi))
+    mi0 = AES.new(npkey, AES.MODE_CBC, iv=b"\0" * 16).encrypt(step)
+    meta, hsize = 0x200, 0x300
+    data = bytearray(0x400)
+    data[0:4] = b"SCE\0"
+    struct.pack_into(">IHHIQQ", data, 4, 2, ks["revision"], 1, meta, hsize, 0x400)
+    struct.pack_into(">8Q", data, 0x28, 0x70, 0x100, 0x140, 0, 0, 0, 0x180, 0x80)
+    struct.pack_into(">I", data, 0x70 + 12, 8)
+    struct.pack_into(">II", data, 0x180, 3, 0x80)
+    data[0x190:0x194] = b"NPD\0"
+    struct.pack_into(">I", data, 0x198, 2)
+    data[0x1A0:0x1A0 + len(cid)] = cid.encode()
+    data[meta + 0x20:meta + 0x60] = mi0
+    hdrs = struct.pack(">QIIIIII", 0, 0, 0, 0, 0, 0, 0) + bytes(hsize - meta - 0x60 - 0x20)
+    data[meta + 0x60:hsize] = S._ctr(b"M" * 16, b"I" * 16, hdrs)
+    return bytes(data)
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class RenamedRaps(unittest.TestCase):
+    RIGHT = hashlib.md5(b"the right license").digest()
+    WRONG = hashlib.md5(b"another game's license").digest()
+    WRONG2 = hashlib.md5(b"a third license").digest()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.blob = make_npdrm_self(self.RIGHT)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rap(self, name, data):
+        p = os.path.join(self.d, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_nonzero_pad_bytes_are_not_accepted(self):
+        p = self.rap(CID + ".rap", self.RIGHT)
+        for off in (17, 31, 49, 63):
+            with self.assertRaises(S.BadRap, msg=off):
+                S.decrypt_self(make_npdrm_self(self.RIGHT, pad=(off,)), S.make_rap_lookup([p]))
+
+    def test_synthetic_program_opens_with_its_own_rap(self):
+        p = self.rap(CID + ".rap", self.RIGHT)
+        self.assertEqual(len(S.decrypt_self(self.blob, S.make_rap_lookup([p]))), 0x40)
+
+    def test_renamed_lone_rap_opens_the_program(self):
+        p = self.rap("my license (1).rap", self.RIGHT)
+        self.assertEqual(len(S.decrypt_self(self.blob, S.make_rap_lookup([p]))), 0x40)
+
+    def test_two_raps_only_one_is_right(self):
+        bad = self.rap("UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap", self.WRONG)
+        good = self.rap("copy of rap.rap", self.RIGHT)
+        for order in ([bad, good], [good, bad]):
+            self.assertEqual(len(S.decrypt_self(self.blob, S.make_rap_lookup(order))), 0x40)
+
+    def test_wrong_name_match_does_not_hide_the_right_rap(self):
+        named_wrong = self.rap(CID + ".rap", self.WRONG)
+        renamed_right = self.rap("x.rap", self.RIGHT)
+        self.assertEqual(len(S.decrypt_self(self.blob, S.make_rap_lookup([named_wrong, renamed_right]))), 0x40)
+
+    def test_only_a_wrong_rap_says_it_does_not_open_this_update(self):
+        p = self.rap("UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap", self.WRONG)
+        with self.assertRaises(S.SetupError) as c:
+            S.decrypt_self(self.blob, S.make_rap_lookup([p]))
+        text = str(c.exception)
+        self.assertIn("does not open this game's update", text)
+        self.assertIn("UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap", text)
+        self.assertIn(CID, text)
+        self.assertNotIn("different game", text)
+
+    def test_several_wrong_raps_are_all_named(self):
+        a, b = self.rap("a.rap", self.WRONG), self.rap("b.rap", self.WRONG2)
+        with self.assertRaises(S.SetupError) as c:
+            S.decrypt_self(self.blob, S.make_rap_lookup([a, b]))
+        self.assertIn("None of the .rap files in your folder (a.rap, b.rap) open this game's update", str(c.exception))
+
+    def test_no_rap_at_all_still_says_missing(self):
+        with self.assertRaises(S.MissingRap) as c:
+            S.decrypt_self(self.blob, S.make_rap_lookup([]))
+        self.assertIn(CID + ".rap is missing", str(c.exception))
+
+    def test_whole_setup_with_a_renamed_rap_gets_past_the_license(self):
+        """run_setup with a renamed .rap: the license opens the program, so the failure is the hash check."""
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        for v in ("01.01", "01.02", "01.03"):
+            make_pkg(os.path.join(src, "u%s.pkg" % v), CID,
+                     {"PARAM.SFO": make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER=v),
+                      "USRDIR/EBOOT.BIN": self.blob})
+        make_pkg(os.path.join(src, "b.pkg"), CID,
+                 {"PARAM.SFO": make_sfo(TITLE_ID="NPUA80864", CATEGORY="DG", APP_VER="01.00"),
+                  "USRDIR/EBOOT.BIN": b"SCE\0stub"})
+        self.rap(os.path.join("src", "renamed.rap"), self.RIGHT)
+        lines = []
+        rc = S.run_setup(src, os.path.join(self.d, "inst"), log=lines.append)
+        text = "\n".join(lines)
+        self.assertEqual(rc, 2)
+        self.assertIn("is not the supported US 1.03 one", text)
+        self.assertNotIn("open this game's update", text)
+
+
+import errno  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+from collections import namedtuple  # noqa: E402
+from unittest import mock  # noqa: E402
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class SetupResilience(unittest.TestCase):
+    """Plain OSError messages, the writable and free-space checks, and the setup state file, on a
+    synthetic US set whose program decrypt is stubbed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.src = os.path.join(self.d, "src")
+        self.dest = os.path.join(self.d, "inst")
+        os.makedirs(self.src)
+        for name, cat, ver in (("base", "DG", "01.00"), ("u1", "HG", "01.01"), ("u2", "HG", "01.02"),
+                               ("u3", "HG", "01.03")):
+            make_pkg(os.path.join(self.src, name + ".pkg"), CID,
+                     {"PARAM.SFO": make_sfo(TITLE_ID="NPUA80864", CATEGORY=cat, APP_VER=ver),
+                      "USRDIR/EBOOT.BIN": b"SCE\0stub"})
+        with open(os.path.join(self.src, CID + ".rap"), "wb") as f:
+            f.write(b"\1" * 16)
+        for p in (mock.patch.object(S, "decrypt_self", lambda blob, lookup: b"elf"),
+                  mock.patch.dict(S.KNOWN, {"us103": S.sha256_hex(b"elf")}),
+                  mock.patch.object(S, "install_fonts", lambda *a, **k: "stub")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_setup(self, **kw):
+        lines = []
+        kw.setdefault("download", False)
+        kw.setdefault("edition", "us")
+        rc = S.run_setup(self.src, self.dest, log=lines.append, **kw)
+        return rc, "\n".join(lines)
+
+    def state(self):
+        try:
+            with open(os.path.join(self.dest, S.STATE_FILE), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    # --- state file
+    def test_success_writes_done_with_the_editions(self):
+        rc, text = self.run_setup()
+        self.assertEqual(rc, 0, text)
+        st = self.state()
+        self.assertEqual(st["state"], "done")
+        self.assertEqual(st["editions"], ["us"])
+        self.assertTrue(st["finished"])
+        self.assertFalse([n for n in os.listdir(self.dest) if n.endswith(".tmp")])
+
+    def test_state_is_running_while_setup_writes(self):
+        seen = []
+        real = S._extract
+
+        def spy(info, out, log, skip=()):
+            seen.append(self.state())
+            return real(info, out, log, skip)
+        with mock.patch.object(S, "_extract", spy):
+            self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual(seen[0]["state"], "running")
+        self.assertTrue(seen[0]["started"])
+
+    def test_failure_leaves_the_state_running(self):
+        with mock.patch.object(S, "_extract", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            rc, _text = self.run_setup()
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.state()["state"], "running")
+
+    def test_missing_inputs_write_no_state_file(self):
+        os.remove(os.path.join(self.src, "base.pkg"))
+        rc, text = self.run_setup()
+        self.assertEqual(rc, 2)
+        self.assertIn("No 1.00 game package found", text)
+        self.assertIsNone(self.state())
+
+    def test_rerun_after_failure_finishes_as_done(self):
+        with mock.patch.object(S, "_extract", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertEqual(self.run_setup()[0], 2)
+        self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual(self.state()["state"], "done")
+
+    # --- plain OSError messages
+    def failing(self, exc):
+        with mock.patch.object(S, "_extract", side_effect=exc):
+            rc, text = self.run_setup()
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Traceback", text)
+        return text
+
+    def test_disk_full_says_free_space(self):
+        path = os.path.join(self.dest, "game", "USRDIR", "big.bin")
+        text = self.failing(OSError(errno.ENOSPC, "No space left on device", path))
+        self.assertIn("The disk is full", text)
+        self.assertIn(path, text)
+        self.assertIn("Free some space", text)
+
+    def test_access_denied_says_pick_a_folder_you_own(self):
+        path = os.path.join(self.dest, "game")
+        text = self.failing(PermissionError(errno.EACCES, "Permission denied", path))
+        self.assertIn(path, text)
+        self.assertIn("access was denied", text)
+        self.assertIn("not Program Files", text)
+        self.assertIn("OneDrive", text)
+        self.assertIn("antivirus", text)
+
+    def test_long_path_says_move_closer_to_the_root(self):
+        path = os.path.join(self.dest, "x" * 300)
+        for exc in (OSError(errno.ENAMETOOLONG, "File name too long", path),
+                    FileNotFoundError(errno.ENOENT, "No such file or directory", path)):
+            text = self.failing(exc)
+            self.assertIn("too long for Windows", text)
+            self.assertIn("closer to the drive root", text)
+            self.assertIn(path, text)
+
+    def test_other_errors_give_the_error_text_and_the_path(self):
+        path = os.path.join(self.dest, "game", "a.bin")
+        text = self.failing(OSError(errno.EIO, "Input/output error", path))
+        self.assertIn(path, text)
+        self.assertIn("Input/output error", text)
+
+    def test_an_error_without_a_path_names_the_install_folder(self):
+        text = self.failing(OSError(errno.ENOSPC, "No space left on device"))
+        self.assertIn(self.dest, text)
+
+    def test_plain_oserror_is_one_paragraph(self):
+        for exc in (OSError(errno.ENOSPC, "full", "p"), PermissionError(errno.EACCES, "no", "p"),
+                    OSError(errno.ENAMETOOLONG, "long", "p"), OSError(errno.EIO, "io", "p")):
+            self.assertNotIn("\n", S.plain_oserror(exc, "d"))
+
+    # --- writable check and free space
+    def test_unwritable_install_folder_is_access_denied_and_nothing_is_written(self):
+        real = open
+
+        def fake(path, *a, **k):
+            if ".hsg_write_test" in str(path):
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real(path, *a, **k)
+        with mock.patch("builtins.open", fake):
+            rc, text = self.run_setup()
+        self.assertEqual(rc, 2)
+        self.assertIn("access was denied", text)
+        self.assertIn("Pick an install folder you own", text)
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "EBOOT.elf")))
+        self.assertIsNone(self.state())
+
+    def test_probe_file_is_removed(self):
+        self.assertEqual(self.run_setup()[0], 0)
+        self.assertFalse([n for n in os.listdir(self.dest) if n.startswith(".hsg_write_test")])
+
+    def test_not_enough_space_says_needed_and_free_before_extracting(self):
+        usage = namedtuple("usage", "total used free")
+        with mock.patch.object(shutil, "disk_usage", lambda p: usage(10 << 30, 10 << 30, 5 << 20)):
+            rc, text = self.run_setup()
+        self.assertEqual(rc, 2)
+        self.assertIn("Not enough free disk space", text)
+        self.assertIn("setup needs about", text)
+        self.assertIn("5 MB is free", text)
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "game")))
+        self.assertIsNone(self.state())
+
+    def test_estimate_counts_base_updates_and_the_ultimate_data(self):
+        pkgs, _raps, _bad, games = S.scan_all(self.src)
+        us = S.estimate_need(pkgs, games, "us", False)
+        self.assertGreater(us, sum(p.size for p in pkgs if p.kind == "base"))
+        import hsg_fetch
+        both = S.estimate_need(pkgs, games, "both", True)
+        self.assertGreater(both - us, 2 * hsg_fetch.total_size(hsg_fetch.entries(hsg_fetch.ULT_TITLE)))
+
+
+    # --- review fixes: state file contract
+    def seed_state(self, **rec):
+        os.makedirs(self.dest, exist_ok=True)
+        with open(os.path.join(self.dest, S.STATE_FILE), "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+
+    def test_failed_fetch_leaves_a_done_install_done(self):
+        import hsg_fetch
+        os.remove(os.path.join(self.src, "u3.pkg"))
+        done = {"state": "done", "finished": "x", "editions": ["us", "ult"]}
+        self.seed_state(**done)
+        with mock.patch.object(hsg_fetch, "fetch", side_effect=hsg_fetch.FetchError("offline")):
+            rc, text = self.run_setup(download=True)
+        self.assertEqual(rc, 2, text)
+        self.assertEqual(self.state(), done)
+
+    def test_running_record_carries_the_prior_editions(self):
+        self.seed_state(state="done", finished="x", editions=["us", "ult"])
+        seen = []
+        real = S._extract
+
+        def spy(info, out, log, skip=()):
+            seen.append(self.state())
+            return real(info, out, log, skip)
+        with mock.patch.object(S, "_extract", spy):
+            self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual(seen[0]["state"], "running")
+        self.assertEqual(seen[0]["editions"], ["ult"])
+        self.assertEqual(self.state()["editions"], ["us", "ult"])
+
+    def test_running_record_without_a_prior_done_has_no_editions(self):
+        seen = []
+        real = S._extract
+
+        def spy(info, out, log, skip=()):
+            seen.append(self.state())
+            return real(info, out, log, skip)
+        with mock.patch.object(S, "_extract", spy):
+            self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual(seen[0]["editions"], [])
+
+    def test_failure_after_writing_keeps_the_other_edition_listed(self):
+        self.seed_state(state="done", finished="x", editions=["us", "ult"])
+        with mock.patch.object(S, "_extract", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertEqual(self.run_setup()[0], 2)
+        self.assertEqual(self.state()["state"], "running")
+        self.assertEqual(self.state()["editions"], ["ult"])
+
+    # --- second-round fixes
+    def test_finished_us_stays_listed_when_the_ultimate_stage_fails(self):
+        rc, text = self.run_setup(edition="both")          # no Japanese updates: the Ultimate stage fails
+        self.assertEqual(rc, 2, text)
+        self.assertEqual(self.state()["state"], "running")
+        self.assertEqual(self.state()["editions"], ["us"])
+
+    def test_begin_ult_after_us_in_one_run_keeps_us(self):
+        seen = []
+
+        def fake_ult(pkgs, raps, dest, log, *a, **k):
+            S._begin(dest, log, "ult")
+            seen.append(self.state())
+            return {"elf": "x", "out": "y", "sha": "z"}
+        with mock.patch.object(S, "setup_ultimate", fake_ult):
+            rc, text = self.run_setup(edition="both")
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(seen[0]["state"], "running")
+        self.assertEqual(seen[0]["editions"], ["us"])
+        self.assertEqual(self.state()["editions"], ["us", "ult"])
+
+    def test_ultimate_space_failure_after_us_keeps_us_listed(self):
+        real = S._preflight
+        calls = []
+
+        def pre(dest):
+            calls.append(1)
+            if len(calls) > 1:
+                raise S.SetupError("Not enough free disk space for x")
+            return real(dest)
+        with mock.patch.object(S, "_preflight", pre):
+            rc, text = self.run_setup(edition="both")
+        self.assertEqual(rc, 2, text)
+        self.assertIn("Not enough free disk space", text)
+        self.assertEqual(self.state()["editions"], ["us"])
+
+    def seed_files(self, us=True, ult=True):
+        if us or ult:
+            os.makedirs(os.path.join(self.dest, "game"), exist_ok=True)
+            open(os.path.join(self.dest, "game", "PARAM.SFO"), "wb").close()
+        if us:
+            open(os.path.join(self.dest, "EBOOT.elf"), "wb").close()
+        if ult:
+            os.makedirs(os.path.join(self.dest, "ultimate", "data", "eboot"), exist_ok=True)
+            open(os.path.join(self.dest, "ultimate", "data", "eboot", "jp127.elf"), "wb").close()
+            os.makedirs(os.path.join(self.dest, "ultimate", "data", "game"), exist_ok=True)
+            for n in ("PARAM.SFO", "LANG.txt"):
+                open(os.path.join(self.dest, "ultimate", "data", "game", n), "wb").close()
+
+    def test_half_built_ultimate_is_not_counted(self):
+        self.seed_files()
+        os.remove(os.path.join(self.dest, "ultimate", "data", "game", "LANG.txt"))   # the English build died
+        self.assertEqual(S._prior_editions(self.dest), ["us"])
+
+    def test_damaged_state_file_falls_back_to_the_files(self):
+        self.seed_files()
+        with open(S.state_path(self.dest), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.assertEqual(S._prior_editions(self.dest), ["us", "ult"])
+
+    def test_us_rerun_unlists_ultimate_that_shares_the_game_files(self):
+        self.seed_files()
+        a = os.path.join(self.dest, "game", "USRDIR", "x.bin")
+        os.makedirs(os.path.dirname(a))
+        open(a, "wb").close()
+        b = os.path.join(self.dest, "ultimate", "data", "game", "USRDIR", "x.bin")
+        os.makedirs(os.path.dirname(b))
+        try:
+            os.link(a, b)
+        except OSError:
+            self.skipTest("no hard links here")
+        S._PRIOR.pop(os.path.abspath(self.dest), None)
+        S._MARKED.pop(os.path.abspath(self.dest), None)
+        S._DONE.pop(os.path.abspath(self.dest), None)
+        S._BEGUN.discard(os.path.abspath(self.dest))
+        S._NEED.pop(os.path.abspath(self.dest), None)
+        S._begin(self.dest, edition="us")
+        self.assertEqual(self.state()["editions"], [])       # a stop part way would damage both
+        self.assertEqual(S._complete(os.path.abspath(self.dest)), ["ult"])   # a finished run lists it again
+
+    def test_no_state_file_infers_the_editions_from_files(self):
+        self.assertEqual(S._prior_editions(self.dest), [])
+        self.seed_files(us=True, ult=False)
+        self.assertEqual(S._prior_editions(self.dest), ["us"])
+        self.seed_files(us=False, ult=True)
+        self.assertEqual(S._prior_editions(self.dest), ["us", "ult"])
+
+    def test_old_install_keeps_ultimate_listed_through_a_us_rerun(self):
+        self.seed_files()
+        seen = []
+        real = S._extract
+
+        def spy(info, out, log, skip=()):
+            seen.append(self.state())
+            return real(info, out, log, skip)
+        with mock.patch.object(S, "_extract", spy):
+            self.assertEqual(self.run_setup()[0], 0)
+        self.assertEqual(seen[0]["editions"], ["ult"])
+        self.assertEqual(self.state()["state"], "done")
+        self.assertEqual(self.state()["editions"], ["us", "ult"])
+
+    def test_reclaim_counts_hard_links_once(self):
+        os.makedirs(os.path.join(self.dest, "game"))
+        os.makedirs(os.path.join(self.dest, "ultimate"))
+        a = os.path.join(self.dest, "game", "a.bin")
+        with open(a, "wb") as f:
+            f.write(b"x" * 1000)
+        try:
+            os.link(a, os.path.join(self.dest, "ultimate", "a.bin"))
+        except OSError:
+            self.skipTest("no hard links here")
+        with open(os.path.join(self.dest, "ultimate", "b.bin"), "wb") as f:
+            f.write(b"y" * 500)
+        self.assertEqual(S._reclaimable(self.dest, ("game", "ultimate")), 1500)
+        self.assertEqual(S._reclaimable(self.dest, ("ultimate",)), 500)     # the linked file stays in game/
+        self.assertEqual(S._reclaimable(self.dest, ("game",), ("game",)), 1000)   # rewritten in place
+
+    def fake_jp(self, title, n=27, size=100):
+        from types import SimpleNamespace as NS
+        return [NS(title=title, kind="update", size=size, version="01.%02d" % i, vkey=(lambda i=i: (1, i)))
+                for i in range(1, n + 1)]
+
+    def test_estimate_skips_the_us_base_when_it_is_already_installed(self):
+        pkgs, _r, _b, games = S.scan_all(self.src)
+        before = S.estimate_need(pkgs, games, "ult", False, self.dest)
+        self.seed_files(us=True, ult=False)
+        after = S.estimate_need(pkgs, games, "ult", False, self.dest)
+        self.assertEqual(before - after, [p.size for p in pkgs if p.kind == "base"][0])
+
+    def test_estimate_does_not_count_existing_staging_as_new(self):
+        pkgs = self.fake_jp("BCJS30089", 3, 1000)
+        fresh = S.estimate_need(pkgs, [], "ult", False, self.dest)
+        for v in ("01.01", "01.02"):
+            d = os.path.join(self.dest, "work", "jp-updates", v)
+            os.makedirs(d)
+            open(os.path.join(d, ".done"), "w").close()
+            with open(os.path.join(d, "f.bin"), "wb") as f:
+                f.write(b"x" * 1000)
+        self.assertEqual(fresh - S.estimate_need(pkgs, [], "ult", False, self.dest), 2000)
+
+    def test_estimate_has_no_downloads_for_a_full_set_of_the_other_title(self):
+        import hsg_fetch
+        ents = [hsg_fetch.Entry(hsg_fetch.ULT_TITLE, "01.%02d" % i, 5000, "0" * 64, "x/u%d.pkg" % i)
+                for i in range(1, 28)]
+        with mock.patch.object(hsg_fetch, "ENTRIES", ents):
+            self.assertEqual(S.estimate_need(self.fake_jp("NPJA00086"), [], "ult", True, self.dest), 2 * 27 * 100)
+            part = S.estimate_need(self.fake_jp("NPJA00086", 5), [], "ult", True, self.dest)
+        self.assertEqual(part, 2 * 27 * 5000 + 27 * 5000)       # replaced by the 27 downloads
+
+    def test_merged_us_source_does_not_reclaim_hdd0(self):
+        from types import SimpleNamespace as NS
+        self.assertTrue(S._us_merged([NS(title="NPUA80864", vkey=lambda: (1, 3), path="x", eboot=None)]))
+        self.assertFalse(S._us_merged([]))
+        seen = {}
+        real = S.estimate_need
+
+        def spy(*a, **k):
+            seen["called"] = True
+            return real(*a, **k)
+        pkgs, _r, _b, games = S.scan_all(self.src)
+        self.assertEqual(S._us_merged(games), False)
+        os.makedirs(os.path.join(self.dest, "hdd0"))
+        with mock.patch.object(S, "_us_merged", lambda g: True):
+            self.run_setup()
+        self.assertEqual(S._NEED[os.path.abspath(self.dest)][1], ("game",))
+
+    # --- review fixes: space check per stage
+    def test_auto_with_room_for_us_only_installs_us_and_skips_ultimate(self):
+        import hsg_fetch
+        usage = namedtuple("usage", "total used free")
+        with mock.patch.object(shutil, "disk_usage", lambda p: usage(10 << 40, 0, 1 << 30)), \
+                mock.patch.object(hsg_fetch, "fetch", side_effect=AssertionError("no download expected")):
+            rc, text = self.run_setup(edition="auto", download=True)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("Not enough free disk space", text)
+        self.assertIn("the Ultimate Edition was skipped; the US game is ready", text)
+        self.assertEqual(self.state()["editions"], ["us"])
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "EBOOT.elf")))
+
+    def test_explicit_both_without_room_for_ultimate_fails(self):
+        import hsg_fetch
+        usage = namedtuple("usage", "total used free")
+        with mock.patch.object(shutil, "disk_usage", lambda p: usage(10 << 40, 0, 1 << 30)), \
+                mock.patch.object(hsg_fetch, "fetch", side_effect=AssertionError("no download expected")):
+            rc, text = self.run_setup(edition="both", download=True)
+        self.assertEqual(rc, 2)
+        self.assertIn("Not enough free disk space", text)
+
+    # --- review fixes: kept downloads are not counted again
+    def test_estimate_does_not_count_kept_downloads_twice(self):
+        import hsg_fetch
+        ents = [hsg_fetch.Entry(hsg_fetch.ULT_TITLE, "01.%02d" % i, 1000, "0" * 64, "x/u%d.pkg" % i)
+                for i in range(1, 4)]
+        pkgs, _raps, _bad, games = S.scan_all(self.src)
+        with mock.patch.object(hsg_fetch, "ENTRIES", ents):
+            fresh = S.estimate_need(pkgs, games, "ult", True, self.dest)
+            os.makedirs(os.path.join(self.dest, "downloads"))
+            for e in ents[:2]:
+                with open(os.path.join(self.dest, "downloads", e.name), "wb") as f:
+                    f.write(b"x" * 1000)
+            kept = S.estimate_need(pkgs, games, "ult", True, self.dest)
+        self.assertEqual(fresh - kept, 2000)
+
+    def test_hdd0_is_reclaimable_space(self):
+        os.makedirs(os.path.join(self.dest, "hdd0"))
+        with open(os.path.join(self.dest, "hdd0", "big.bin"), "wb") as f:
+            f.write(b"x" * (3 << 20))
+        S._NEED[os.path.abspath(self.dest)] = (400 << 20, ("game", "hdd0"))
+        S._BEGUN.discard(os.path.abspath(self.dest))
+        usage = namedtuple("usage", "total used free")
+        # 400 MB needed + 256 MB margin: 3 MB reclaimed from hdd0 makes 397 MB + margin
+        free = (397 << 20) + S.SPACE_MARGIN + (1 << 20)
+        with mock.patch.object(shutil, "disk_usage", lambda p: usage(1 << 40, 0, free)):
+            S._preflight(self.dest)
+
+    # --- review fixes: probe errors
+    def test_probe_only_permission_errors_are_access_denied(self):
+        for code, kind in ((errno.EACCES, PermissionError), (errno.EPERM, PermissionError),
+                           (errno.EROFS, PermissionError), (errno.ENOENT, FileNotFoundError),
+                           (errno.EIO, OSError)):
+            with mock.patch("builtins.open", side_effect=OSError(code, "x", "p")):
+                with self.assertRaises(OSError) as cm:
+                    S._probe_writable(self.d)
+            self.assertEqual(type(cm.exception) is kind or isinstance(cm.exception, kind), True, code)
+            self.assertEqual(isinstance(cm.exception, PermissionError), kind is PermissionError, code)
+
+    def test_probe_enoent_is_not_reported_as_access_denied(self):
+        long = os.path.join(self.d, "x" * 260)
+        err = FileNotFoundError(errno.ENOENT, "No such file", long)
+        with mock.patch("builtins.open", side_effect=err):
+            with self.assertRaises(FileNotFoundError):
+                S._probe_writable(self.d)
+        self.assertNotIn("access was denied", S.plain_oserror(err, long))
+
+    # --- review fixes: bad .rap message
+    def test_bad_rap_message_caps_the_names_and_names_the_right_copy(self):
+        files = ["C:/e/%03d.rap" % i for i in range(300)]
+        us = S.bad_rap_message("UP9000-NPUA80864_00-0000111122223333", files)
+        self.assertIn("000.rap, 001.rap, 002.rap and 297 more", us)
+        self.assertNotIn("003.rap", us)
+        self.assertIn("US PSN copy, NPUA80864", us)
+        jp = S.bad_rap_message("JP0102-NPJA00086_00-0000111122223333", files[:2])
+        self.assertIn("NPJA00086", jp)
+        self.assertNotIn("NPUA80864", jp)
+        self.assertNotIn("US PSN", jp)
+        self.assertNotIn("more", jp)
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class OtherRegions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.src = os.path.join(self.d, "src")
+        os.makedirs(self.src)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pkg(self, name, title, cat="DG", ver="01.00", cid=None):
+        make_pkg(os.path.join(self.src, name), cid or "EP0102-%s_00-0000111122223333" % title,
+                 {"PARAM.SFO": make_sfo(TITLE_ID=title, CATEGORY=cat, APP_VER=ver),
+                  "USRDIR/EBOOT.BIN": b"SCE\0stub"})
+
+    def game_folder(self, title):
+        g = os.path.join(self.src, title)
+        os.makedirs(os.path.join(g, "USRDIR"))
+        with open(os.path.join(g, "PARAM.SFO"), "wb") as f:
+            f.write(make_sfo(TITLE_ID=title, CATEGORY="DG", APP_VER="01.00"))
+
+    def run_setup(self, **kw):
+        lines = []
+        kw.setdefault("download", False)
+        rc = S.run_setup(self.src, os.path.join(self.d, "inst"), log=lines.append, **kw)
+        self.assertEqual(rc, 2)
+        return "\n".join(lines)
+
+    def test_europe_package_is_named_with_its_region(self):
+        self.pkg("eu.pkg", "NPEA00424")
+        text = self.run_setup()
+        self.assertIn("NPEA00424 (Europe, Everybody's Golf)", text)
+        self.assertIn("needs the US PSN copy of World Invitational (NPUA80864) for its base game today", text)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "inst", "game")))
+
+    def test_asia_package_and_game_folder_are_both_named(self):
+        self.pkg("asia.pkg", "NPHA80248")
+        self.game_folder("BCAS20276")
+        text = self.run_setup()
+        self.assertIn("NPHA80248 (Asia, Everybody's Golf 6)", text)
+        self.assertIn("BCAS20276 (Asia, Everybody's Golf 6)", text)
+
+    def test_japanese_game_alone_is_named_and_asks_for_the_us_base(self):
+        self.pkg("jp.pkg", "BCJS30089", cid="JP9000-BCJS30089_00-0000111122223333")
+        text = self.run_setup()
+        self.assertIn("BCJS30089 (Japan", text)
+        self.assertIn("US PSN copy", text)
+        self.assertIn("NPUA80864", text)
+
+    def test_psn_japanese_game_alone(self):
+        self.pkg("jp2.pkg", "NPJA00086", cid="JP0102-NPJA00086_00-0000111122223333")
+        self.assertIn("NPJA00086 (Japan", self.run_setup(edition="ult"))
+
+    def test_forced_us_edition_with_a_europe_package_names_it(self):
+        self.pkg("eu.pkg", "NPEA00424")
+        text = self.run_setup(edition="us")
+        self.assertIn("No 1.00 game package found", text)
+        self.assertIn("NPEA00424 (Europe", text)
+
+    def test_no_note_when_the_us_base_is_here(self):
+        self.pkg("eu.pkg", "NPEA00424")
+        self.pkg("us.pkg", "NPUA80864", cid=CID)
+        pkgs, _r, _b, games = S.scan_all(self.src)
+        self.assertEqual(S.other_edition_note(pkgs, games), "")
+
+    def test_unrelated_game_folder_gets_no_region_note(self):
+        self.game_folder("BLUS30001")
+        text = self.run_setup()
+        self.assertIn("is BLUS30001, not Hot Shots Golf", text)
+        self.assertNotIn("US PSN copy", text)
+
+
+    def test_jp_updates_are_valid_ultimate_input_and_get_no_region_note(self):
+        self.pkg("jpu.pkg", "BCJS30089", cat="HG", ver="01.01", cid="JP9000-BCJS30089_00-0000111122223333")
+        pkgs, _r, _b, games = S.scan_all(self.src)
+        self.assertEqual(S.other_edition_note(pkgs, games), "")
+
+    def test_no_region_note_when_the_us_game_is_already_installed(self):
+        self.pkg("jpb.pkg", "BCJS30089", cid="JP9000-BCJS30089_00-0000111122223333")
+        inst = os.path.join(self.d, "inst")
+        os.makedirs(os.path.join(inst, "game"))
+        open(os.path.join(inst, "game", "PARAM.SFO"), "wb").close()
+        open(os.path.join(inst, "EBOOT.elf"), "wb").close()
+        text = self.run_setup(edition="ult")
+        self.assertIn("missing the Japanese update packages", text)
+        self.assertNotIn("not the US copy", text)
+
+    def test_region_note_only_on_the_missing_base_error(self):
+        self.pkg("jpu.pkg", "BCJS30089", cat="HG", ver="01.01", cid="JP9000-BCJS30089_00-0000111122223333")
+        self.pkg("jpb.pkg", "BCJS30089", cid="JP9000-BCJS30089_00-0000111122223333")
+        text = self.run_setup(edition="ult")
+        self.assertIn("Missing: ", text)
+        self.assertNotIn("not the US copy", text)
+        self.assertNotIn("Found BCJS30089", text)
 
 
 if __name__ == "__main__":
