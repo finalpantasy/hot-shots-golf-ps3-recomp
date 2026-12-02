@@ -5,6 +5,7 @@ A native PC (Windows) port of the PS3 game Hot Shots Golf: World Invitational (U
 **It is playable.** The port targets the official update 1.03, with the Ultimate Edition as a second build. It boots, shows the menus and plays full rounds with a keyboard or an Xbox-style controller. It runs at any resolution, including 1440p and 4K, with ultrawide support, HD texture packs and opt-in frame rates up to 240 FPS on the course, and an Ultimate Edition (the Japanese 1.27 build with English text). Intro and replay movies play through the video decoder built into Windows.
 
 You must own the game. The game's code and data belong to Sony and Clap Hanz, and this project distributes no game files. See [Playing](#playing) for what you supply.
+**[Release downloads](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/releases)** · [Playing and setup requirements](#playing). The zip includes the launcher and game programs; bring your own game files.
 
 ![The title screen at 3440x1440 with the expanded ultrawide view, showing Ver.1.03](docs/images/title-ultrawide-2026-11-22.png)
 
