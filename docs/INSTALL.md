@@ -1,19 +1,21 @@
 # Installing the PC port
 
-This guide takes you from your own game files to a running game. You need no RPCS3 and no PS3 firmware. The launcher reads your `.pkg` and `.rap` files and builds the install folder itself, in a few minutes.
+This guide takes you from your own game files to a running game. You need no RPCS3 and no PS3 firmware. You need two files from your own copy of the game. The launcher downloads the free official updates from Sony's update server and builds the install folder itself.
 
 You must own the game. The zip holds no game files, keys or licenses, and this project cannot give you any.
 
 ## What you need
 
-Put all of these in one folder. Subfolders are fine, and extra files are ignored.
+Put both files in one folder. Subfolders are fine, and extra files are ignored.
 
 | Item | What it is |
 | --- | --- |
 | The release zip | `HotShotsGolfRecomp-<version>-win64.zip` from the [releases page](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/releases) |
-| The 1.00 game package | The `.pkg` for Hot Shots Golf: World Invitational, US, `NPUA80864`. Its file name does not matter |
-| The update packages | `UP9000-NPUA80864_00-0000111122223333-A0101-V0100-PE.pkg`, then `A0102` and `A0103`. Setup finds them by their contents, so renamed copies work too |
-| The game's license file | `UP9000-NPUA80864_00-0000111122223333.rap`, from your own purchase |
+| The 1.00 game package | The `.pkg` for Hot Shots Golf: World Invitational, US, `NPUA80864`, about 3.2 GB. Its file name does not matter |
+| The game's license file | `UP9000-NPUA80864_00-0000111122223333.rap`, from your own purchase. A game owned only on a PS3 console uses its `.rif`, `act.dat` and console ID instead, see below |
+| An internet connection | For the updates, 0.32 GB for the US game and 1.73 GB more for the Ultimate Edition |
+
+That is all. Setup downloads the updates the folder lacks, see [Updates from Sony's server](#updates-from-sonys-server). If you already have the update packages (US `A0101` to `A0103`, Japanese `01.01` to `01.27`), leave them in the folder: setup uses them and downloads only what is missing.
 
 The 1.03 executable is encrypted with the game's license. The port runs only the decrypted 1.03 executable, `EBOOT.elf`, and it refuses any other file. Setup decrypts it for you and checks it. Without the license file there is no `EBOOT.elf`.
 
@@ -23,16 +25,53 @@ The folder does not have to hold packages. Setup also takes either of these, and
 
 | You have | Point setup at | Notes |
 | --- | --- | --- |
-| A game already installed in RPCS3 | The RPCS3 folder, its `dev_hdd0` folder, or `dev_hdd0\game\NPUA80864` | Updates 1.01 to 1.03 must already be installed there. Setup reads the license from `dev_hdd0\home\<user>\exdata`. RPCS3 itself is not needed, and setup changes nothing in that folder |
-| A game folder you unpacked yourself | The folder that holds `PARAM.SFO` and `USRDIR` (or the `PS3_GAME` folder of a disc dump) | The `.rap` can sit inside it or beside it. The folder must hold the 1.03 state, or setup asks for update 1.03 |
+| A game already installed in RPCS3 | The RPCS3 folder, its `dev_hdd0` folder, or `dev_hdd0\game\NPUA80864` | Setup reads the license from `dev_hdd0\home\<user>\exdata`. If the installed game is older than 1.03, setup downloads update 1.03. RPCS3 itself is not needed, and setup changes nothing in that folder |
+| A game folder you unpacked yourself | The folder that holds `PARAM.SFO` and `USRDIR` (or the `PS3_GAME` folder of a disc dump) | The `.rap` can sit inside it or beside it. Setup downloads the updates the folder lacks |
 
-These folders supply the US game only. The Ultimate Edition still needs the Japanese update packages 01.01 to 01.27, because its build layers them one at a time.
+For the Ultimate Edition, setup downloads the 27 Japanese updates as separate packages, because its build layers them one at a time. An RPCS3 install of the Japanese game merges them into one folder, so setup cannot use it. The Ultimate build also needs the plain 1.00 US game (the `.pkg` or an unpacked 1.00 folder). Given only an RPCS3 install with the US updates merged in, setup sets up the US game and says why it skipped the Ultimate Edition.
+
+## Updates from Sony's server
+
+Game updates are free. A PS3 downloads them from Sony's update server for anyone who starts the game, and RPCS3 does the same. These come from that server:
+
+| Edition | Updates | Size |
+| --- | --- | --- |
+| US (World Invitational) | `NPUA80864` 1.01, 1.02, 1.03 | 0.32 GB |
+| Ultimate Edition | `BCJS30089` (the Japanese disc game) 01.01 to 01.27 | 1.73 GB |
+
+Each file is checked against a size and SHA-256 built into the launcher. They match Sony's own list for these updates. Sony's server answers only on plain HTTP, so this check is what protects you: a file that does not match is deleted and never used. An interrupted download resumes where it stopped the next time you run setup. Downloads go to the `downloads` folder in the install folder and are deleted after a successful setup, because the game does not need them. Pass `--keep-downloads` to keep them.
+
+Nothing is downloaded until the files only you can supply are there: with no 1.00 game or no license, setup stops and names what is missing. Update 1.03 comes first, and setup checks that your license opens its program before it fetches the rest.
+
+To use only your own files, untick **Download the updates my folder lacks** on the Set up tab, or pass `--no-download`. Each missing update is then named in the log. If Sony ever takes an update down, setup names the file so you can add it to the folder yourself.
+
+## Own the game on a PS3 console
+
+If your copy of the game lives only on a real PS3, you have no `.rap`. The console keeps the license as a `.rif` file plus an `act.dat`, and setup can use those with the console's own ID.
+
+1. Copy the game off the console: either the installed game folder, `dev_hdd0/game/NPUA80864`, or its `.pkg` files.
+2. Copy two files from the console's `dev_hdd0/home/<user>/exdata` folder: `UP9000-NPUA80864_00-0000111122223333.rif` and `act.dat`. Keep them together.
+3. Get the console ID (IDPS) from the console's own tools. It is 16 bytes, saved as `idps.bin` or shown as 32 hex characters.
+4. Put the `.rif`, `act.dat` and `idps.bin` in the folder you point setup at. Or leave `idps.bin` out and type the 32 characters into the Console ID box on the Set up tab, or pass `--idps <32 hex characters>` on the command line. You can also point setup at a copy of the whole `dev_hdd0` folder.
+
+Setup then derives the same license key a `.rap` gives. If a `.rap` is also in the folder, setup uses the `.rap`. The `act.dat` must come from the console that made the `.rif`.
+
+Setup stops with a plain message in these cases:
+
+| Message | Fix |
+| --- | --- |
+| `act.dat is missing (it sits next to the .rif in exdata)` | Copy `act.dat` from the same exdata folder as the `.rif` |
+| `Console license found but no console ID` | Put `idps.bin` in the folder, or type the ID |
+| `The console ID does not open this act.dat` | The ID is wrong, or `act.dat` came from another console |
+| `This .rif is for a different game (content ID ...)` | Use the `.rif` named `UP9000-NPUA80864_00-0000111122223333.rif` |
+
+Treat the console ID like a password. Setup reads it on your PC only and never writes it into the install.
 
 ## Steps
 
 1. **Unzip the release** to a folder you can write to, for example `D:\Games\HotShotsGolf`. Not `Program Files`: the game keeps its saves, caches and logs in this folder.
 
-2. **Run setup.** Double-click `HotShotsGolfLauncher.exe`. With no game installed yet, it opens on the **Set up** tab with the folder box ready. Pick the folder that holds your packages and license, or drag that folder onto the window (or onto `HotShotsGolfLauncher.exe`), then press **Set up from my files**. The log shows each step. It takes a few minutes, mostly extracting the 3 GB base game.
+2. **Run setup.** Double-click `HotShotsGolfLauncher.exe`. With no game installed yet, it opens on the **Set up** tab with the folder box ready. Pick the folder that holds your game package and license, or drag that folder onto the window (or onto `HotShotsGolfLauncher.exe`), then press **Set up from my files**. The log shows each step. It takes a few minutes plus the download time: about 2 GB of updates, then extracting the 3 GB base game.
 
    Or run it from PowerShell in the install folder:
 
@@ -78,9 +117,9 @@ If you have a firmware dump, point the **Your dev_flash** box (or `--dev-flash <
 
 ## Ultimate Edition
 
-Put the Japanese update packages for 01.01 to 01.27 in the same folder as the US files and run setup again. Setup then also builds the Ultimate Edition (the Japanese 1.27 program with English text). It needs the US base game too, and it needs every update from 01.01 to 01.27.
+Setup builds the Ultimate Edition (the Japanese 1.27 program with English text) along with the US game. It needs the US 1.00 game and every Japanese update from 01.01 to 01.27, which it downloads. The box **Set up the Ultimate Edition too** on the Set up tab is ticked by default; untick it to set up the US game alone, or pass `--edition us`. If the Ultimate part fails, for example because the connection drops during its 1.73 GB of downloads, the US game is still set up and ready, and the log says so. To add the Ultimate Edition later, run setup again with the same folder: finished downloads are kept.
 
-The 1.27 program is decrypted and checked the same way, against SHA-256 `D981EB7068076BEF9EDAC62C823201A010C0F33F692EF1ED35D8D948BCAB5960`. The Japanese PSN download (`NPJA00086`) is also accepted if you add its updates and its `.rap`. That copy has not been tested. If its decrypted program has a different hash, setup stops with a plain message and prints the hash, because the port runs only the supported program.
+The 1.27 program is decrypted and checked the same way, against SHA-256 `D981EB7068076BEF9EDAC62C823201A010C0F33F692EF1ED35D8D948BCAB5960`. It comes from the disc game's updates (`BCJS30089`), which need no license file. A full set of the Japanese PSN download's updates (`NPJA00086`) with its `.rap` is also accepted when the folder holds all 27 of them. That copy has not been tested. With only some of them, setup downloads the disc game's updates instead. If its decrypted program has a different hash, setup stops with a plain message and prints the hash, because the port runs only the supported program.
 
 More about the Ultimate Edition is in `PLAYING.md` in the zip.
 
@@ -89,7 +128,10 @@ More about the Ultimate Edition is in `PLAYING.md` in the zip.
 | Message | Fix |
 | --- | --- |
 | `No 1.00 game package found` | Add the base game `.pkg` (about 3 GB), or point setup at an RPCS3 or unpacked game folder |
-| `Update 1.03 is missing: it holds the program` | Add `UP9000-NPUA80864_00-0000111122223333-A0103-V0100-PE.pkg`. Updates 1.01 and 1.02 get the same message, with `A0101` and `A0102`, when they are missing |
+| `Could not download ... from Sony's update server` | Check the internet connection and run setup again. Finished downloads are kept, and a cut-off one resumes |
+| `Sony's update server no longer has ...` | Put that update package in your folder yourself and run setup again |
+| `Your license does not open the 1.03 program` | The `.rap` (or `.rif`) is not for `NPUA80864`. Nothing else was downloaded |
+| `Update 1.03 is missing: it holds the program` | Only with downloads switched off. Add `UP9000-NPUA80864_00-0000111122223333-A0103-V0100-PE.pkg`, or tick the download box. Updates 1.01 and 1.02 get the same message, with `A0101` and `A0102` |
 | `This .rap is for a different game (content ID ...)` | The message gives the content ID of the `.rap` you supplied and the one the game needs. Use `UP9000-NPUA80864_00-0000111122223333.rap` |
 | `the .rap does not match it` | The `.rap` has the right name but is damaged or from another purchase. Use the original 16-byte file |
 | `<file>.pkg is damaged or not a PS3 package` | The file is cut short or is not a PS3 package. Download it again, or take it out of the folder |

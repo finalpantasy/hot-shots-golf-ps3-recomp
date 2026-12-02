@@ -38,7 +38,9 @@ def main():
         m = re.search(n + r"\[0x10\] = \{([^}]*)\}", h)
         return bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(1))).hex()
 
-    out = {n.lower(): const(n) for n in ("NP_KLIC_KEY", "NP_KLIC_FREE", "RAP_KEY", "RAP_PBOX", "RAP_E1", "RAP_E2")}
+    out = {n.lower(): const(n) for n in ("NP_KLIC_KEY", "NP_KLIC_FREE", "RAP_KEY", "RAP_PBOX", "RAP_E1", "RAP_E2",
+                                  "NP_RIF_KEY")}
+    out["np_idps_const"] = const("NP_IDPS")      # RPCS3's name for the constant that turns the console ID into the act.dat key
     out["pkg_gpkg_key"] = const("PKG_AES_KEY")
 
     def table(fn):

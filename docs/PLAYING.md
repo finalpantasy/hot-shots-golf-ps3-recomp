@@ -13,13 +13,17 @@ Keep the layout as it is: the launcher sits next to `HotShotsGolfRecomp.exe`, an
 ## Start here
 
 1. Unzip to a folder you can write to (not Program Files).
-2. Put your own game files in one folder: the `.pkg` files and the `.rap` license. [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them. An RPCS3 folder with the game installed, or a game folder you unpacked yourself, works instead.
+2. Put two files from your own copy of the game in one folder: the 1.00 game `.pkg` and the `.rap` license. Setup downloads the free official updates from Sony's update server (0.32 GB, and 1.73 GB more for the Ultimate Edition). [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them. An RPCS3 folder with the game installed, or a game folder you unpacked yourself, works instead.
 3. Double-click `HotShotsGolfLauncher.exe`. With no game installed it opens on the Set up tab. Pick that folder (or drag it onto the window, or onto the exe) and press Set up from my files. No RPCS3 and no PS3 firmware are needed.
 4. Pick the edition at the top: World Invitational (US 1.03, the default) or Ultimate Edition.
 5. Press Check. If a path is missing, the window shows it in red and will not start. Set it under Advanced or run setup again.
 6. Press Save and Play.
 
 Saves, caches and logs stay in this folder (`hdd0`, `hdd1`, `savedata`, `cache`, `logs`). Delete the folder to remove everything.
+
+## Own the game on a PS3 console
+
+If the game exists only on a real PS3, copy off the installed game folder (`dev_hdd0/game/NPUA80864`) or its `.pkg` files, plus the `.rif` and `act.dat` from `dev_hdd0/home/<user>/exdata`. Put them in the setup folder with the console ID (IDPS) as an `idps.bin` file, or type the 32 hex characters into the Console ID box on the Set up tab. The console's own tools show the ID. Setup uses these in place of a `.rap`. [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) has the steps and the error messages.
 
 ## What setup builds
 
@@ -41,9 +45,9 @@ Once a day, at most, the launcher checks GitHub for a newer release. If there is
 
 ## Ultimate Edition setup
 
-Add the Japanese update packages 01.01 to 01.27 (`BCJS30089`) to the same folder, next to the US base game package, and run setup again. It sorts the updates by version, extracts them, builds the Ultimate data with English text, decrypts the 1.27 program and checks it. Every update from 01.01 to 01.27 must be there. A missing one is named in the log.
+Setup builds it along with the US game unless you untick "Set up the Ultimate Edition too". It downloads the Japanese disc game's updates 01.01 to 01.27 (`BCJS30089`, no license needed), sorts them by version, extracts them, builds the Ultimate data with English text, decrypts the 1.27 program and checks it. If you already have those update packages, put them in the folder and setup downloads only the ones it lacks.
 
-The Japanese PSN download (`NPJA00086`) is accepted too, with its own updates and its own `.rap`. That copy is untested. If its 1.27 program differs from the supported one, setup stops and prints the hash.
+A full set of the Japanese PSN download's updates (`NPJA00086`) is accepted too, with its own `.rap`. That copy is untested. If its 1.27 program differs from the supported one, setup stops and prints the hash.
 
 The English text is applied at build time from the translations bundled in the launcher. Some online-only lobby textures stay Japanese. The older steps (extract the updates yourself, then press the Ultimate setup buttons) still work, and the Ultimate setup tab has the same checks.
 
