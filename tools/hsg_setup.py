@@ -33,6 +33,7 @@ work/keys/ps3keys.json (git-ignored) and the frozen launcher carries a copy
 The SELF/NPDRM layout used here follows the public format description (psdevwiki: SELF_File_Format
 and NPDRM, PKG files). It was written from that description, not copied from another program.
 """
+import errno
 import hashlib
 import json
 import os
@@ -63,22 +64,44 @@ class SetupError(Exception):
     """A plain, user-facing failure."""
 
 
+def bad_rap_message(content_id, files=()):
+    """The license files were tried against the program and none opened it."""
+    names = [os.path.basename(f) for f in files]
+    if len(names) == 1:
+        who = "The .rap in your folder (%s) does not open" % names[0]
+    elif names:
+        shown = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
+        who = "None of the .rap files in your folder (%s) open" % shown
+    else:
+        who = "The .rap does not open"
+    m = re.search(r"[A-Z]{4}\d{5}", content_id or "")
+    title = m.group(0) if m else ""
+    if title == US_TITLE:
+        copy = "the US PSN copy, %s" % title
+    elif title in JP_TITLES:
+        copy = "the Japanese copy, %s" % title
+    else:
+        copy = "the copy for %s" % (title or content_id)
+    return ("%s this game's update: it needs the license for %s. Use the .rap from your own purchase of "
+            "this game (%s). A damaged .rap, or one for another game or region, will not work."
+            % (who, content_id, copy))
+
+
 class MissingRap(SetupError):
-    """The program needs a license (.rap) that is not in the folder."""
+    """The program needs a license (.rap) that is not in the folder, or none of the ones there opens it."""
 
     def __init__(self, content_id, found=()):
         self.content_id = content_id
         self.found = [os.path.basename(f) for f in found]
-        msg = "The game's license file %s.rap is missing (the .rap from your own purchase)." % content_id
         if self.found:
-            msg = ("This .rap is for a different game (content ID %s). The program needs %s.rap, "
-                   "and the .rap files in your folder are: %s." % (
-                       os.path.splitext(self.found[0])[0], content_id, ", ".join(self.found)))
+            msg = bad_rap_message(content_id, self.found)
+        else:
+            msg = "The game's license file %s.rap is missing (the .rap from your own purchase)." % content_id
         super().__init__(msg)
 
 
 class BadRap(SetupError):
-    """A .rap with the right name that does not decrypt the program."""
+    """The .rap files tried (the right name or not) do not decrypt the program."""
 
 
 class BadConsole(SetupError):
@@ -552,7 +575,9 @@ def rif_content_id(rif):
 class Licenses:
     """Everything setup can turn into a licensee key: .rap files, and console licenses (.rif files
     with their act.dat and the console ID). A .rap wins when both exist. Calling it with a content ID
-    returns the .rap bytes (the old lookup); candidates() gives the keys to try in order."""
+    returns the .rap bytes whose file name is the content ID (the old lookup); candidates() gives the keys
+    to try in order: the .rap named for the content ID first, then every other .rap found, so a renamed
+    .rap still works."""
 
     def __init__(self, raps=(), rifs=(), actdats=(), idps=None):
         self.raps, self.rifs, self.actdats = list(raps), list(rifs), list(actdats)
@@ -601,9 +626,17 @@ class Licenses:
         """-> [(kind, klic)] to try for this content ID, the .rap first. Raises a plain SetupError
         when there is nothing to try and a console license is why."""
         out = []
-        rap = self(cid)
-        if rap is not None:
-            out.append(("rap", rap_to_klic(rap)))
+        seen = set()
+        named = [r for r in self.raps if os.path.splitext(os.path.basename(r))[0].lower() == cid.lower()]
+        for r in named + [r for r in self.raps if r not in named]:       # a renamed .rap still gets its turn
+            try:
+                with open(r, "rb") as f:
+                    rap = f.read(16)
+            except OSError:
+                continue
+            if len(rap) == 16 and rap not in seen:
+                seen.add(rap)
+                out.append(("rap", rap_to_klic(rap)))
         rifs = self._rifs()
         mine = [(p, b) for p, b in rifs if rif_content_id(b).lower() == cid.lower()]
         problem = None
@@ -700,14 +733,15 @@ def decrypt_self(data, rap_lookup=None):
             npkey = AES.new(_kb("np_klic_key"), AES.MODE_ECB).decrypt(klic)
             mi = AES.new(npkey, AES.MODE_CBC, iv=b"\0" * 16).decrypt(mi)
         mi = AES.new(bytes.fromhex(ks["erk"]), AES.MODE_CBC, iv=bytes.fromhex(ks["riv"])).decrypt(bytes(mi))
-        if mi[16] == 0 and mi[48] == 0:
+        if not any(mi[16:32]) and not any(mi[48:64]):      # both pads of key,pad,iv,pad are zero
             break
     else:
         if kinds[-1] == "rif":
             raise BadConsole(MSG_BAD_IDPS)
-        raise BadRap("Could not decrypt the program: the .rap does not match it. It is damaged, or it is "
-                     "not the one from the purchase of this game. Use the original UP9000-NPUA80864_00-"
-                     "0000111122223333.rap (16 bytes).")
+        if kinds[-1] == "rap" and si.npd:
+            raise BadRap(bad_rap_message(si.npd[1], getattr(rap_lookup, "files", ())))
+        raise BadRap("Could not decrypt the program: the license does not match it. It is damaged, or it is "
+                     "not the one from the purchase of this game.")
     mkey, miv = mi[0:16], mi[32:48]
     hdrs = _ctr(mkey, miv, data[si.meta + 0x60:si.hsize])
     # metadata header (0x20) then section headers (0x30 each) then data keys
@@ -761,19 +795,11 @@ def sha256_file(path):
 
 
 def make_rap_lookup(raps):
-    """content ID -> rap bytes, by the rap's file name (the way a PS3 names it); a lone .rap is the
-    fallback when no name matches. A Licenses object passes through."""
+    """A Licenses object for these .rap paths: the .rap named for the content ID is tried first, then
+    every other .rap (a renamed one, or a lone one). A Licenses object passes through."""
     if isinstance(raps, Licenses):
         return raps
-
-    def look(cid):
-        for r in raps:
-            if os.path.splitext(os.path.basename(r))[0].lower() == cid.lower():
-                with open(r, "rb") as f:
-                    return f.read(16)
-        return None
-    look.files = list(raps)
-    return look
+    return Licenses(raps)
 
 
 # ------------------------------------------------------------------------ fonts
@@ -815,6 +841,309 @@ def install_fonts(dest, dev_flash=None, log=print):
 
 def _fmt_mb(n):
     return "%.0f MB" % (n / 1048576.0)
+
+
+def _fmt_size(n):
+    return ("%.1f GB" % (n / 1e9)) if n >= 1e9 else ("%.0f MB" % (n / 1e6))
+
+
+# ------------------------------------------------------ plain file errors, space check, state file
+
+STATE_FILE = "hsg_setup_state.json"
+SPACE_MARGIN = 256 << 20
+
+
+def plain_oserror(e, default_path=""):
+    """One plain paragraph for an OSError: the path, then what to do about it."""
+    path = getattr(e, "filename", None) or default_path or "the install folder"
+    if isinstance(path, bytes):
+        path = os.fsdecode(path)
+    code, win = getattr(e, "errno", None), getattr(e, "winerror", None)
+    if code == errno.ENOSPC or code == getattr(errno, "EDQUOT", -1) or win in (39, 112):
+        return ("The disk is full: setup could not write %s. Free some space on that drive and run setup "
+                "again (finished downloads are kept)." % path)
+    if (code == errno.ENAMETOOLONG or win in (111, 206)
+            or (code == errno.ENOENT and len(os.path.abspath(str(path))) >= 250)):
+        return ("The path %s is too long for Windows. Move the install folder closer to the drive root "
+                "(for example C:\\HotShotsGolf) and run setup again." % path)
+    if code in (errno.EACCES, errno.EPERM, errno.EROFS) or win == 5:
+        return ("Setup cannot write to %s: access was denied. Pick an install folder you own (not Program "
+                "Files, and not a OneDrive-protected or Controlled folder access folder), or allow "
+                "HotShotsGolfLauncher.exe in your antivirus, then run setup again." % path)
+    return ("Setup could not use %s: %s. Check that the folder is not open in another program and that the "
+            "drive is connected, then run setup again." % (path, getattr(e, "strerror", None) or e))
+
+
+def _now():
+    import datetime
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def state_path(dest):
+    return os.path.join(dest, STATE_FILE)
+
+
+def write_state(dest, data):
+    """Write the setup state file in one step, so a crash never leaves half a file."""
+    os.makedirs(dest, exist_ok=True)
+    tmp = state_path(dest) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, state_path(dest))
+
+
+def _probe_writable(dest):
+    """Create and delete a small file in dest. Only a permission failure is reported as access denied;
+    any other error is raised as it is, for plain_oserror to describe."""
+    probe = os.path.join(dest, ".hsg_write_test_%d.tmp" % os.getpid())
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"ok")
+        os.remove(probe)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS) or getattr(e, "winerror", None) == 5:
+            raise PermissionError(errno.EACCES, "access denied", dest) from e
+        raise
+
+
+def _dir_size(path):
+    total = 0
+    for dp, _dn, fn in os.walk(path):
+        for n in fn:
+            try:
+                total += os.path.getsize(os.path.join(dp, n))
+            except OSError:
+                pass
+    return total
+
+
+def _reclaimable(dest, reclaim, inplace=()):
+    """Bytes freed by deleting these folders under dest. A file hard-linked into more than one place
+    (the Ultimate data links the US game's files) counts once, and only when every link is inside the
+    folders deleted. Folders in inplace are rewritten file by file (the same file is truncated and
+    written again), so their files count in full whatever else links to them."""
+    total, links = 0, {}
+    for r in reclaim:
+        for dp, _dn, fn in os.walk(os.path.join(dest, r)):
+            for n in fn:
+                try:
+                    st = os.stat(os.path.join(dp, n))
+                except OSError:
+                    continue
+                if st.st_nlink > 1 and st.st_ino:
+                    ent = links.setdefault((st.st_dev, st.st_ino), [st.st_size, 0, st.st_nlink])
+                    ent[1] += 1
+                    if r in inplace:
+                        ent[1] = ent[2]
+                else:
+                    total += st.st_size
+    return total + sum(sz for sz, seen, nl in links.values() if seen >= nl)
+
+
+def _us_merged(games):
+    inst = _best_game(games, (US_TITLE,))
+    return bool(inst and inst.vkey() >= (1, 1))
+
+
+def _staged_size(dest):
+    """Bytes of Japanese update packages already unpacked (marked .done) in the Ultimate staging folder."""
+    root = os.path.join(dest, "work", "jp-updates")
+    total = 0
+    try:
+        for d in os.listdir(root):
+            p = os.path.join(root, d)
+            if os.path.isfile(os.path.join(p, ".done")):
+                total += _dir_size(p)
+    except OSError:
+        pass
+    return total
+
+
+def estimate_need(pkgs, games, edition, download, dest=None):
+    """About how many bytes one stage holds at its peak: the base game, the update data, the Ultimate
+    staging and data (about twice the Japanese updates), and the downloads that stay until the end.
+    edition is "us", "ult" or "both". Updates already kept in <dest>/downloads (right size) are not
+    downloaded again, so they are not counted as new downloads."""
+    import hsg_fetch
+    have = {(p.title, p.vkey()) for p in pkgs}
+
+    def absent(title):
+        return [e for e in hsg_fetch.entries(title) if (title, version_key(e.version)) not in have] if download else []
+
+    def kept(e):
+        if not dest:
+            return False
+        try:
+            return os.path.getsize(os.path.join(dest, "downloads", e.name)) == e.size
+        except OSError:
+            return False
+
+    def todo(title):
+        return [e for e in absent(title) if not kept(e)]
+
+    inst = _best_game(games, (US_TITLE,))
+    base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
+    need = base[0].size if base else (_dir_size(inst.path) if inst else 0)
+    if edition == "ult" and dest and os.path.isfile(os.path.join(dest, "game", "PARAM.SFO")):
+        need = 0                                    # the US game is already in place: nothing is copied
+    if edition in ("us", "both"):
+        ups = [p.size for p in pkgs if p.title == US_TITLE and p.kind == "update" and p.vkey() <= (1, 2)]
+        if not (inst and inst.vkey() >= (1, 1)):
+            ups += [e.size for e in absent(US_TITLE) if version_key(e.version) <= (1, 2)]
+            need += sum(ups) + max(ups or [0])            # the copy under hdd0 plus one package being unpacked
+        dl = todo(US_TITLE)
+        if inst and inst.vkey() >= (1, 1):          # mirror _fetch_us: a merged install wants 1.03 at most
+            dl = [] if (inst.vkey() >= (1, 3) or (US_TITLE, (1, 3)) in have) else                 [e for e in dl if version_key(e.version) == (1, 3)]
+        need += sum(e.size for e in dl) + (100 << 20)
+    if edition in ("ult", "both"):
+        jpp = [p for p in pkgs if p.title in JP_TITLES and p.kind == "update"]
+        got, new = absent(hsg_fetch.ULT_TITLE), todo(hsg_fetch.ULT_TITLE)
+        if download:                                # mirror _fetch_ult
+            disc = [p for p in jpp if p.title == hsg_fetch.ULT_TITLE]
+            other = [p for p in jpp if p.title != hsg_fetch.ULT_TITLE]
+            if other and not disc and len({p.vkey() for p in other}) >= 27:
+                got, new = [], []                   # a full set of another title's updates is used as it is
+            elif other:
+                jpp = disc                          # the other title's packages are replaced by downloads
+        jp = sum(p.size for p in jpp)
+        total = 2 * (jp + sum(e.size for e in got))
+        if dest:
+            total -= min(_staged_size(dest), total // 2)     # already unpacked by an earlier, interrupted run
+        need += total + sum(e.size for e in new)
+    return need
+
+
+_BEGUN = set()      # install folders this process has probed and checked for space
+_NEED = {}          # install folder -> (estimated bytes for the current stage, folders it overwrites)
+_PRIOR = {}         # install folder -> editions the state file called complete when this run started
+_MARKED = {}        # install folder -> editions this run has marked as being rewritten
+_DONE = {}          # install folder -> editions this run has finished
+
+
+def _preflight(dest):
+    """Make sure the install folder is writable and has room for the current stage. Once per stage.
+    Writes no state file."""
+    key = os.path.abspath(dest)
+    if key in _BEGUN:
+        return
+    os.makedirs(dest, exist_ok=True)
+    _probe_writable(dest)
+    need, reclaim = _NEED.get(key, (0, ()))
+    if need:
+        need = max(0, need - _reclaimable(dest, reclaim, ("game", "hdd0") if "hdd0" in reclaim or
+                                          reclaim == ("game",) else ()))
+        need += max(SPACE_MARGIN, need // 20)
+        free = shutil.disk_usage(dest).free
+        if free < need:
+            raise SetupError("Not enough free disk space for %s: setup needs about %s and %s is free. Free at "
+                             "least %s more, or pick an install folder on a drive with more room, then run "
+                             "setup again." % (dest, _fmt_size(need), _fmt_size(free), _fmt_size(need - free)))
+    _BEGUN.add(key)
+
+
+def _prior_editions(dest):
+    """The editions an earlier run left complete (from its state file)."""
+    try:
+        with open(state_path(dest), encoding="utf-8") as f:
+            st = json.load(f)
+        eds = st.get("editions", []) if st.get("state") in ("done", "running") else []
+        return [e for e in eds if e in ("us", "ult")]
+    except (OSError, ValueError, AttributeError):
+        return _editions_on_disk(dest)           # no state file (an install from before it existed) or a damaged one
+
+
+def _editions_on_disk(dest):
+    """Editions whose files setup writes are all there (for an install with no state file)."""
+    sfo = os.path.isfile(os.path.join(dest, "game", "PARAM.SFO"))
+    out = []
+    if sfo and os.path.isfile(os.path.join(dest, "EBOOT.elf")):
+        out.append("us")
+    ult = os.path.join(dest, "ultimate", "data")
+    if sfo and all(os.path.isfile(os.path.join(ult, *f)) for f in (("eboot", "jp127.elf"), ("game", "PARAM.SFO"),
+                                                                    ("game", "LANG.txt"))):
+        out.append("ult")       # LANG.txt is written last, by the English build
+    return out
+
+
+def _complete(key, exclude=()):
+    """Editions that are complete right now: the earlier run's, minus those this run began rewriting,
+    plus those this run finished."""
+    prior = _PRIOR.get(key) or []
+    marked = _MARKED.get(key, set())
+    have = {e for e in prior if e not in marked} | _DONE.get(key, set())
+    return [e for e in ("us", "ult") if e in have and e not in exclude]
+
+
+def _finished(dest, edition):
+    """An edition finished in this run: keep it listed, with the install still marked unfinished."""
+    key = os.path.abspath(dest)
+    _DONE.setdefault(key, set()).add(edition)
+    write_state(dest, {"state": "running", "started": _now(), "editions": _complete(key)})
+
+
+def _begin(dest, log=print, edition="us"):
+    """Called right before setup first overwrites install files of this edition: run the preflight, then mark
+    the install as unfinished, listing the editions that stay complete. Once per edition and run."""
+    _preflight(dest)
+    key = os.path.abspath(dest)
+    marked = _MARKED.setdefault(key, set())
+    if edition in marked:
+        return
+    prior = _PRIOR.get(key)
+    if prior is None:
+        prior = _PRIOR[key] = _prior_editions(dest)
+    marked.add(edition)
+    _DONE.get(key, set()).discard(edition)
+    skip = (edition,)
+    if edition == "us" and _ult_links_game(dest):
+        skip = ("us", "ult")    # the Ultimate data shares these files: a stop part way damages it too
+    write_state(dest, {"state": "running", "started": _now(), "editions": _complete(key, skip)})
+
+
+def _ult_links_game(dest):
+    """True when the Ultimate data hard-links the US game's files (same drive), so rewriting the US
+    game rewrites them in the Ultimate data as well."""
+    for dp, _dn, fn in os.walk(os.path.join(dest, "ultimate", "data", "game")):
+        for n in fn:
+            try:
+                if os.stat(os.path.join(dp, n)).st_nlink > 1:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+# Other editions of the game that this project cannot use as its base today.
+OTHER_EDITIONS = {
+    "NPEA00424": ("Europe", "Everybody's Golf"),
+    "NPHA80248": ("Asia", "Everybody's Golf 6"),
+    "BCAS20276": ("Asia", "Everybody's Golf 6"),
+    "NPJA00086": ("Japan", "Minna no Golf 6"),
+    "BCJS30089": ("Japan", "Minna no Golf 6"),
+}
+
+
+# Errors about a missing US base game or missing Japanese packages: only these get the region note.
+NOTE_ERRORS = ("No 1.00 game package found", "No Hot Shots Golf files found", "Ultimate setup needs the US base game",
+               "Ultimate setup is missing the Japanese update packages")
+
+
+def other_edition_note(pkgs, games):
+    """'' when the US base game is here; else, if the folder holds a package or game folder of another
+    edition, a sentence that names it (title ID and region) and says the US PSN copy is needed."""
+    if any(p.title == US_TITLE and p.kind == "base" for p in pkgs) or _best_game(games, (US_TITLE,)):
+        return ""
+    found = []
+    ult_input = {p.title for p in pkgs if p.title in JP_TITLES and p.kind == "update"}     # valid Ultimate input
+    for t in [p.title for p in pkgs] + [g.title for g in games]:
+        if t in OTHER_EDITIONS and t not in found and t not in ult_input:
+            found.append(t)
+    if not found:
+        return ""
+    names = ", ".join("%s (%s, %s)" % (t, OTHER_EDITIONS[t][0], OTHER_EDITIONS[t][1]) for t in found)
+    return ("Found %s in your folder. That is not the US copy: this project needs the US PSN copy of World "
+            "Invitational (%s) for its base game today, and other regions cannot be used in its place yet."
+            % (names, US_TITLE))
 
 
 def _extract(info, out_dir, log, skip=()):
@@ -908,7 +1237,7 @@ def setup_us(pkgs, raps, dest, log, dev_flash=None, games=()):
         raise SetupError(_program_hash_error(
             "%s, version %s" % (label, ver), got, KNOWN["us103"], "US 1.03",
             "\nCheck that update 1.03 is the newest one in the folder."))
-    os.makedirs(dest, exist_ok=True)
+    _begin(dest, log, "us")
     with open(os.path.join(dest, "EBOOT.elf"), "wb") as f:
         f.write(elf)
     log("[us] EBOOT.elf OK, SHA-256 %s" % got)
@@ -973,6 +1302,7 @@ def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep
                          "The port runs only the supported program, so setup stops here. "
                          "(PSN copy NPJA00086 has not been tested.)" % (got, KNOWN["jp127"]))
     out = os.path.join(dest, "ultimate", "data")
+    _begin(dest, log, "ult")
     os.makedirs(os.path.join(out, "eboot"), exist_ok=True)
     with open(os.path.join(out, "eboot", "jp127.elf"), "wb") as f:
         f.write(elf)
@@ -1010,7 +1340,7 @@ def _no_game_message(src, games, bad_notes):
     """Why nothing in this folder is a Hot Shots Golf install, in plain words."""
     lines = []
     hdd = src if os.path.basename(src.rstrip("\\/")).lower() == "dev_hdd0" else os.path.join(src, "dev_hdd0")
-    other = [g for g in games if g.title not in (US_TITLE,) + JP_TITLES]
+    other = [g for g in games if g.title not in (US_TITLE,) + JP_TITLES and g.title not in OTHER_EDITIONS]
     if os.path.isdir(os.path.join(hdd, "game")):
         lines.append("This RPCS3 folder has no Hot Shots Golf installed: %s holds no %s folder (US) and no "
                      "BCJS30089 or NPJA00086 folder (Ultimate). Install the game in RPCS3 first (File, Install "
@@ -1028,6 +1358,7 @@ def _no_game_message(src, games, bad_notes):
 def _fetch(want, dest, log, fetched):
     """Download these official updates into <dest>/downloads -> list of PkgInfo."""
     import hsg_fetch
+    _preflight(dest)
     try:
         paths = hsg_fetch.fetch(want, os.path.join(dest, "downloads"), log)
     except hsg_fetch.FetchError as e:
@@ -1156,6 +1487,7 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
     editions. The downloads are deleted after a successful setup unless keep_downloads."""
     bad_notes = []
     fetched = []
+    scanned = ([], [])            # what the folder holds, for the other-edition note on a failure
     optional_ult = False          # Ultimate added by "auto" with downloads: its failure leaves the US result
     try:
         src = os.path.normpath(src)
@@ -1166,6 +1498,7 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
         log("[scan] looking in %s" % src)
         extra = {}
         pkgs, raps, bad, games = scan_all(src, extra=extra)
+        scanned = (pkgs, games)
         typed = parse_idps(idps)
         if typed is None and extra["idps"]:
             if len(extra["idps"]) > 1:
@@ -1204,19 +1537,30 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
                 if has_us and not has_jp and not download:
                     log("[scan] no Japanese updates in the folder and downloads are off: the Ultimate Edition "
                         "is skipped")
+        key = os.path.abspath(dest)
+        _BEGUN.discard(key)
+        _PRIOR[key] = _prior_editions(dest)
+        _MARKED[key] = set()
+        _DONE[key] = set()
+        first = "us" if edition in ("us", "both") else "ult"
+        _NEED[key] = (estimate_need(pkgs, games, first, download, dest),
+                      (("game",) if _us_merged(games) else ("game", "hdd0")) if first == "us"
+                      else (("ultimate",) if os.path.isfile(os.path.join(dest, "game", "PARAM.SFO"))
+                            else ("game", "ultimate")))
         res = {}
         if edition in ("us", "both"):
             if download:
                 pkgs = _fetch_us(pkgs, raps, games, dest, log, fetched)
             res["us"] = setup_us(pkgs, raps, dest, log, dev_flash, games)
+            _finished(dest, "us")
         if edition in ("ult", "both"):
             try:
                 res["ult"] = _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, fetched,
                                         res)
-            except SetupError as e:
+            except (SetupError, OSError) as e:
                 if not optional_ult:
                     raise
-                for line in str(e).splitlines():
+                for line in (str(e) if isinstance(e, SetupError) else plain_oserror(e, dest)).splitlines():
                     log("[error] " + line)
                 log("[ult] the Ultimate Edition was skipped; the US game is ready. Run setup again with the same "
                     "folder to add the Ultimate Edition (finished downloads are kept).")
@@ -1224,10 +1568,18 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
         shutil.rmtree(os.path.join(dest, "work"), ignore_errors=True)
         if not keep_downloads:
             _drop_downloads(fetched, dest, log)
+        write_state(dest, {"state": "done", "finished": _now(),
+                           "editions": [k for k in ("us", "ult") if k in res or k in _complete(key)]})
         log("[done] setup finished. Open HotShotsGolfLauncher.exe and press Save and Play.")
         return 0
-    except SetupError as e:
-        for line in (str(e).splitlines() + [n for n in bad_notes if n not in str(e)]):
+    except (SetupError, OSError) as e:
+        text = str(e) if isinstance(e, SetupError) else plain_oserror(e, dest)
+        if isinstance(e, SetupError):
+            have_us = (os.path.isfile(os.path.join(dest, "game", "PARAM.SFO"))
+                       and os.path.isfile(os.path.join(dest, "EBOOT.elf")))
+            if any(m in text for m in NOTE_ERRORS) and not have_us:
+                text = "\n".join(filter(None, [text, other_edition_note(*scanned)]))
+        for line in (text.splitlines() + [n for n in bad_notes if n not in text]):
             log("[error] " + line)
         return 2
 
@@ -1240,6 +1592,11 @@ def hsg_fetch_title(path):
 
 def _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, fetched, res):
     """The Ultimate part of run_setup: download its updates if asked, then build it."""
+    if res.get("us"):          # the US stage is done: check room for the Ultimate stage on its own
+        key = os.path.abspath(dest)
+        _NEED[key] = (estimate_need(pkgs, games, "ult", download, dest), ("ultimate",))
+        _BEGUN.discard(key)
+        _preflight(dest)
     if download:
         pkgs = _fetch_ult(pkgs, games, dest, log, fetched)
     game = os.path.join(dest, "game")
@@ -1248,9 +1605,11 @@ def _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, 
         base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
         inst = _best_game(games, (US_TITLE,))
         if base:
+            _begin(dest, log, "ult")
             log("[ult] extracting the US base game")
             _extract(base[0], game, log)
         elif inst and inst.vkey() <= (1, 0):
+            _begin(dest, log, "ult")
             log("[ult] copying the US base game folder")
             _copy_tree(inst.path, game)
     elif res.get("us") and _best_game(games, (US_TITLE,)) and                     _best_game(games, (US_TITLE,)).vkey() >= (1, 1) and                     not any(p.title == US_TITLE and p.kind == "base" for p in pkgs):

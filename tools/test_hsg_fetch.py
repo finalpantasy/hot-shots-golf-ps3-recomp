@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hsg_fetch as F  # noqa: E402
@@ -20,6 +21,7 @@ class FakeSony:
 
     def __init__(self):
         self.files, self.mode, self.hits = {}, {}, []
+        self.forbidden = set()
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -29,6 +31,10 @@ class FakeSony:
             def do_GET(self):
                 path = self.path.lstrip("/")
                 outer.hits.append((path, self.headers.get("Range")))
+                if path in outer.forbidden:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
                 if path not in outer.files:
                     self.send_response(404)
                     self.end_headers()
@@ -149,6 +155,60 @@ class FetchTests(unittest.TestCase):
         with self.assertRaises(F.FetchError) as cm:
             self.fetch([e])
         self.assertIn("Put that update package in your folder yourself", str(cm.exception))
+
+    def test_403_says_refused_and_prints_the_address(self):
+        e, _ = self.add("blocked.pkg")
+        self.srv.forbidden.add(e.path)
+        with self.assertRaises(F.FetchError) as cm:
+            self.fetch([e])
+        text = str(cm.exception)
+        self.assertIn("refused the request for blocked.pkg (HTTP 403)", text)
+        self.assertIn("network filter, a proxy or a region block", text)
+        self.assertIn(e.url(), text)
+        self.assertIn("HTTP_PROXY", text)
+        self.assertNotIn("no longer has", text)
+        self.assertEqual(len(self.srv.hits), 1)             # not retried
+
+    def test_404_and_410_still_say_gone(self):
+        e = entry("gone.pkg", b"abc")
+        with self.assertRaises(F.FetchError) as cm:
+            self.fetch([e])
+        self.assertIn("no longer has gone.pkg (HTTP 404)", str(cm.exception))
+
+    def test_proxy_environment_variable_is_honored(self):
+        """A request for a host that does not exist goes to the proxy named by HTTP_PROXY."""
+        e, data = self.add("p.pkg")
+        self.srv.files["http://sony.test/" + e.path] = data
+        os.environ[F.ENV_SERVER] = "http://sony.test/"
+        old = {k: os.environ.pop(k, None) for k in ("NO_PROXY", "no_proxy", "http_proxy")}
+        os.environ["HTTP_PROXY"] = self.srv.base
+        urllib.request._opener = None               # urllib reads the proxy variables when it builds its opener
+        try:
+            [p] = self.fetch([e])
+        finally:
+            os.environ.pop("HTTP_PROXY", None)
+            urllib.request._opener = None
+            for k, v in old.items():
+                if v is not None:
+                    os.environ[k] = v
+        self.assertTrue(F.file_ok(p, e))
+        self.assertEqual(self.srv.hits[0][0], "http://sony.test/" + e.path)
+
+    def test_full_disk_is_not_retried_as_a_connection_problem(self):
+        import errno
+        from unittest import mock
+        e, _ = self.add("a.pkg")
+        real = open
+
+        def fake(path, *a, **k):
+            if str(path).endswith(".part"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, *a, **k)
+        with mock.patch("builtins.open", fake), self.assertRaises(OSError) as cm:
+            self.fetch([e])
+        self.assertEqual(cm.exception.errno, errno.ENOSPC)
+        self.assertTrue(str(cm.exception.filename).endswith("a.pkg.part"))
+        self.assertEqual(len(self.srv.hits), 1)
 
     def test_no_server_is_a_plain_error(self):
         e, _ = self.add("a.pkg")

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the FAQ first
+    url: https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/FAQ.md
+    about: Short answers on game files, Windows warnings, setup errors, controllers and saves.

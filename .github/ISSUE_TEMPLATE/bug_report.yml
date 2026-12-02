@@ -1,0 +1,59 @@
+name: Bug report
+description: Setup, launcher or game problem
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read the [FAQ](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/FAQ.md) and the [message table](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md#when-it-does-not-start) first.
+        This project cannot supply game files and will not help you find them. Do not post game files, licenses or download links.
+  - type: input
+    id: version
+    attributes:
+      label: Launcher version
+      description: The first line of the Copy diagnostics text shows it. Or right-click HotShotsGolfLauncher.exe, Properties, Details.
+      placeholder: "0.4.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - World Invitational (US 1.03)
+        - Ultimate Edition
+        - Both
+        - Setup, before an edition was ready
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected and what you saw instead. Include the exact message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run HotShotsGolfLauncher.exe
+        2. ...
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Paste the Copy diagnostics text
+      description: In the launcher, press Copy diagnostics (the "Need help?" row at the bottom of any tab), then paste here. It removes your Windows user name and home folder.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Optional. Press Open logs folder in the launcher, then drag the newest `setup-*.log` (setup problem) or `run-*.log` (game problem) here. Read it first, because it can name folders you chose.
+    validations:
+      required: false

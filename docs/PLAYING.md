@@ -7,14 +7,15 @@ This zip holds the launcher and two game programs. It holds no game files. You n
 - `HotShotsGolfLauncher.exe`: a settings window that starts the game. It needs no Python.
 - `HotShotsGolfRecomp.exe`: World Invitational, US 1.03 (`NPUA80864`). About 264 MB, no extra DLLs.
 - `ultimate/HotShotsGolfRecomp.exe`: Ultimate Edition, the Japanese 1.27 build with English text.
+- `fonts/`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and `docs/` (`CLI.md`, `INSTALL.md`, `FAQ.md`), plus this file.
 
 Keep the layout as it is: the launcher sits next to `HotShotsGolfRecomp.exe`, and the Ultimate exe stays in the `ultimate` folder. The launcher writes `hsg_settings.json` next to itself the first time you save.
 
 ## Start here
 
 1. Unzip to a folder you can write to (not Program Files).
-2. Put two files from your own copy of the game in one folder: the 1.00 game `.pkg` and the `.rap` license. Setup downloads the free official updates from Sony's update server (0.32 GB, and 1.73 GB more for the Ultimate Edition). [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them. An RPCS3 folder with the game installed, or a game folder you unpacked yourself, works instead.
-3. Double-click `HotShotsGolfLauncher.exe`. With no game installed it opens on the Set up tab. Pick that folder (or drag it onto the window, or onto the exe) and press Set up from my files. No RPCS3 and no PS3 firmware are needed.
+2. Put two files from your own copy of the game in one folder: the 1.00 game `.pkg` and the `.rap` license. [Get your game files](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md#get-your-game-files) says what they are and which copy you need (the US PSN download, `NPUA80864`). This project cannot supply them. Setup downloads the free official updates from Sony's update server (0.32 GB, and 1.73 GB more for the Ultimate Edition). [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md) lists them. An RPCS3 folder with the game installed, or a game folder you unpacked yourself, works instead.
+3. Double-click `HotShotsGolfLauncher.exe`. If Windows warns that it protected your PC, see [Windows warnings](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md#windows-warnings). With no game installed it opens on the Set up tab. Pick that folder (or drag it onto the window, or onto the exe) and press Set up from my files. No RPCS3 and no PS3 firmware are needed.
 4. Pick the edition at the top: World Invitational (US 1.03, the default) or Ultimate Edition.
 5. Press Check. If a path is missing, the window shows it in red and will not start. Set it under Advanced or run setup again.
 6. Press Save and Play.
@@ -43,9 +44,17 @@ The same step runs without a window: `HotShotsGolfLauncher.exe --setup "<folder 
 
 Once a day, at most, the launcher checks GitHub for a newer release. If there is one, a window shows the release notes with Update now, Later and Skip this version. Update now downloads the zip, checks its hash, and replaces only the program files. Your game files, saves, profiles and settings stay as they are, and the launcher restarts when it is done. Close the game first. Tick or clear "Check once a day" at the bottom of the window to switch the check on or off, or press Check for updates to ask right away.
 
+## If something goes wrong
+
+Setup saves everything it prints to `logs/setup-<date-time>.log`, and each game run saves `logs/run-<date-time>.log`. If setup stops before it finishes, the launcher says `Setup did not finish last time. Run Set up again.` and Save and Play will not start that edition until setup has finished. Run setup again with the same folder: finished downloads are kept.
+
+At the bottom of every tab, under "Need help?", **Copy diagnostics** puts the launcher version, Windows version, GPU, setup state, your settings and the last lines of the newest logs on the clipboard, with your user name and home folder removed. **Open logs folder** opens `logs`. Paste the text into your message when you ask for help.
+
+The messages setup can print, and what to do about each, are listed in [docs/INSTALL.md](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md#when-it-does-not-start). Short answers are in the [FAQ](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/FAQ.md).
+
 ## Ultimate Edition setup
 
-Setup builds it along with the US game unless you untick "Set up the Ultimate Edition too". It downloads the Japanese disc game's updates 01.01 to 01.27 (`BCJS30089`, no license needed), sorts them by version, extracts them, builds the Ultimate data with English text, decrypts the 1.27 program and checks it. If you already have those update packages, put them in the folder and setup downloads only the ones it lacks.
+Setup builds it along with the US game unless you untick "Also set up the Ultimate Edition". It downloads the Japanese disc game's updates 01.01 to 01.27 (`BCJS30089`, no license needed), sorts them by version, extracts them, builds the Ultimate data with English text, decrypts the 1.27 program and checks it. If you already have those update packages, put them in the folder and setup downloads only the ones it lacks.
 
 A full set of the Japanese PSN download's updates (`NPJA00086`) is accepted too, with its own `.rap`. That copy is untested. If its 1.27 program differs from the supported one, setup stops and prints the hash.
 
@@ -108,12 +117,13 @@ The keyboard works when no controller is connected, and only while the game wind
 
 ## Needs
 
-Windows 10 or 11 on x86-64, a D3D12 GPU, and about 4 GB of free disk space per edition for game files, saves and caches. No minimum CPU, GPU or RAM has been tested. The first run on a new shader cache pauses while shaders compile.
+Windows 10 or 11 on x86-64, a D3D12 GPU, and about 4 GB of free disk space for the US game alone and up to about 10 GB for both editions (the peak, counting downloads; setup checks the space itself and says how much it needs), for game files, saves and caches. No minimum CPU, GPU or RAM has been tested. The first run on a new shader cache pauses while shaders compile.
 
 Movies play through the video decoder built into Windows. Windows N editions need the Media Feature Pack, or the movies are skipped. Set `HSG_MOVIES=0` to skip them anyway.
 
 ## Known gaps
 
+- Online play does not work.
 - First-time shader compiles can still pause on a cold cache.
 - Some visuals have not been compared with a real PS3.
 - Frame rates above 30 have not been measured over a full round.

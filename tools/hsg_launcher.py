@@ -56,9 +56,13 @@ import json
 import os
 import re
 import shlex
+import hashlib
+import platform
+import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -584,27 +588,42 @@ def format_command(argv, env):
 LOG_KEEP = 10
 
 
-def open_run_log(settings_file):
-    """Open logs/run-<date-time>.log beside the settings file, keeping the newest LOG_KEEP runs.
-    Returns (file, path), or (None, None) when the folder cannot be written."""
+def open_log(settings_file, prefix, stamp_fmt="%Y-%m-%d_%H-%M-%S"):
+    """Open logs/<prefix>-<date-time>.log beside the settings file, keeping the newest LOG_KEEP of that
+    prefix. Returns (file, path), or (None, None) when the folder cannot be written."""
     d = os.path.join(os.path.dirname(os.path.abspath(settings_file)), "logs")
     try:
         os.makedirs(d, exist_ok=True)
-        old = sorted(f for f in os.listdir(d) if f.startswith("run-") and f.endswith(".log"))
+        old = sorted(f for f in os.listdir(d) if f.startswith(prefix + "-") and f.endswith(".log"))
         for f in old[:max(0, len(old) - (LOG_KEEP - 1))]:
             try:
                 os.remove(os.path.join(d, f))
             except OSError:
                 pass
-        stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
-        path = os.path.join(d, "run-%s.log" % stamp)
+        stamp = time.strftime(stamp_fmt)
+        path = os.path.join(d, "%s-%s.log" % (prefix, stamp))
         n = 1
         while os.path.exists(path):
             n += 1
-            path = os.path.join(d, "run-%s_%d.log" % (stamp, n))
+            path = os.path.join(d, "%s-%s_%d.log" % (prefix, stamp, n))
         return open(path, "ab", buffering=0), path
     except OSError:
         return None, None
+
+
+def open_run_log(settings_file):
+    """Open logs/run-<date-time>.log beside the settings file, keeping the newest LOG_KEEP runs.
+    Returns (file, path), or (None, None) when the folder cannot be written."""
+    return open_log(settings_file, "run")
+
+
+def open_setup_log(settings_file):
+    """Open logs/setup-<YYYYMMDD-HHMMSS>.log beside the settings file (newest LOG_KEEP kept)."""
+    return open_log(settings_file, "setup", "%Y%m%d-%H%M%S")
+
+
+def logs_dir(settings_file):
+    return os.path.join(os.path.dirname(os.path.abspath(settings_file)), "logs")
 
 
 EARLY_EXIT_S = 20      # a failed start (missing or wrong file) exits within a second or two
@@ -794,8 +813,48 @@ def setup_choice_args(download, ultimate):
     return ([] if download else ["--no-download"]) + ([] if ultimate else ["--edition", "us"])
 
 
+SETUP_STATE_NAME = "hsg_setup_state.json"
+DID_NOT_FINISH_TEXT = "Setup did not finish last time. Run Set up again."
+
+
+def setup_state(settings_file):
+    """The install's setup state file (hsg_setup_state.json beside the settings file) as a dict, or None
+    when there is none (an install made by v0.4.3 or older). An unreadable file counts as unfinished."""
+    path = os.path.join(os.path.dirname(os.path.abspath(settings_file)), SETUP_STATE_NAME)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"state": "unreadable"}
+    return data if isinstance(data, dict) else {"state": "unreadable"}
+
+
+def setup_unfinished(settings_file):
+    """True when a setup state file exists and its state is not "done"."""
+    st = setup_state(settings_file)
+    return st is not None and st.get("state") != "done"
+
+
+def edition_blocked_by_state(settings_file, ed):
+    """True when the last setup did not finish AND it did not list this edition as still intact.
+    While setup runs it records {"state": "running", "editions": [the editions it is not touching]}."""
+    st = setup_state(settings_file)
+    if st is None:
+        return False
+    eds = st.get("editions")
+    if st.get("state") == "done":
+        # a finished setup lists every complete edition; one it skipped or rewrote part way is not ready
+        return isinstance(eds, list) and ed not in eds
+    return not (isinstance(eds, list) and ed in eds)
+
+
 def edition_ready(s, settings_file, ed):
-    """True when this edition has its decrypted program and a game folder (the files setup makes)."""
+    """True when this edition has its decrypted program and a game folder (the files setup makes),
+    and the last setup did not stop half way."""
+    if edition_blocked_by_state(settings_file, ed):
+        return False
     cur = dict(s, edition=ed)
     exe = find_exe(cur, settings_file, ed)
     exe_dir = os.path.dirname(exe)
@@ -820,9 +879,218 @@ def needs_setup(s, settings_file):
     return not any(edition_ready(s, settings_file, ed) for ed in EDITIONS)
 
 
+SETUP_DONE_TEXT = "Setup finished. Pick an edition and press Save and Play."
+SETUP_FAILED_TEXT = "Setup did not finish. The output is on the Set up tab."
+
 NEEDS_SETUP_TEXT = ("Set up the game first. Open the Set up tab, pick the folder that holds your game .pkg and "
                     ".rap files (or an RPCS3 folder), and press Set up from my files. You can also drag that "
                     "folder onto this window.")
+
+
+def setup_text(settings_file):
+    """The banner and status text for an install that is not ready."""
+    return DID_NOT_FINISH_TEXT if setup_unfinished(settings_file) else NEEDS_SETUP_TEXT
+
+
+def setup_done_branch(need, unfinished):
+    """(text, color, tab index) for the Set up tab after a setup run that exited 0."""
+    if unfinished:
+        return DID_NOT_FINISH_TEXT, "#b00", 0
+    if need:
+        return NEEDS_SETUP_TEXT, "#b00", 0
+    return SETUP_DONE_TEXT, "#060", 1
+
+
+def in_zip_path(path):
+    """True when a folder in the path is named *.zip: the launcher was started from inside a zip
+    (Windows unpacks those to %TEMP%\\Temp1_<name>.zip\\...)."""
+    parts = [p for p in re.split(r"[\\/]+", os.path.abspath(path or "")) if p]
+    return any(p.lower().endswith(".zip") for p in parts)
+
+
+IN_ZIP_TEXT = ("The launcher is running from inside a zip file, so setup cannot save its files. Unzip the whole "
+               "folder first (right-click the zip, then Extract All), then run the launcher from the unzipped "
+               "folder.")
+
+
+def write_problem(folder):
+    """'' when files can be created in folder, else a one-paragraph plain message (probe write)."""
+    import errno
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=".hsg-write-test-", dir=folder)
+        os.close(fd)
+        os.remove(probe)
+        return ""
+    except OSError as e:
+        code = getattr(e, "errno", None)
+        if code == errno.ENOSPC:
+            return "The disk is full, so setup cannot write to %s. Free some space and try again." % folder
+        if code == errno.ENAMETOOLONG or getattr(e, "winerror", None) == 206:
+            return ("The path %s is too long. Move the launcher folder closer to the drive root "
+                    "(for example C:\\HotShotsGolf) and run it from there." % folder)
+        if isinstance(e, PermissionError) or code in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return ("Windows denied access to %s. Pick a folder you own (not Program Files, and not a "
+                    "OneDrive-protected or Controlled-folder-access folder), or allow the launcher in your "
+                    "antivirus." % folder)
+        return "Setup cannot write to %s (%s)." % (folder, e)
+
+
+def setup_preflight(dest, here=None):
+    """'' when setup may start, else the message to show instead. Checks that the launcher is not inside
+    a zip and that the install folder can be written."""
+    for p in (here, dest):
+        if p and in_zip_path(p):
+            return IN_ZIP_TEXT
+    return write_problem(dest)
+
+
+# ----------------------------------------------------------------- diagnostics
+
+# words that appear in diagnostics output itself; a user name equal to one is not replaced as a bare word
+SCRUB_KEEP_WORDS = frozenset(("us", "ult", "ultimate", "game", "user", "users", "admin", "administrator", "none",
+                              "ready", "done", "running", "setup", "state", "editions", "windows", "settings",
+                              "launcher", "hot", "shots", "golf", "data", "logs", "log", "test", "true", "false",
+                              "unknown", "missing", "python", "temp", "tmp", "public", "default", "guest"))
+
+GATHERING_TEXT = "Gathering diagnostics..."
+
+
+def status_after_diag(current, previous):
+    """Status text to show once diagnostics finish: put back what was there before, unless something
+    else has replaced the 'Gathering' line meanwhile."""
+    return previous if current.strip() == GATHERING_TEXT else current
+
+
+def reschedule(root, ms, fn):
+    """root.after that quietly does nothing when the window is already gone."""
+    try:
+        root.after(ms, fn)
+        return True
+    except Exception:                                          # noqa: BLE001  TclError after destroy
+        return False
+
+
+def scrub_text(text, home=None, user=None):
+    """Replace the player's home folder with %USERPROFILE% and their user name with <user>."""
+    home = os.path.expanduser("~") if home is None else home
+    if user is None:
+        user = os.path.basename(home.rstrip("\\/")) if home else ""
+    text = text or ""
+    h = (home or "").rstrip("\\/")
+    if len(h) > 3:
+        alts = {h, h.replace("\\", "/"), h.replace("/", "\\"), h.replace("/", "\\").replace("\\", "\\\\")}
+        for a in sorted(alts, key=len, reverse=True):
+            text = re.sub(re.escape(a), lambda m: "%USERPROFILE%", text, flags=re.I)
+    extra = set()
+    if h and os.name == "nt":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetShortPathNameW(h, buf, 1024) and buf.value:
+                extra.add(buf.value.rstrip("\\/"))
+        except Exception:                                      # noqa: BLE001
+            pass
+    # TEMP/TMP are not scrubbed on their own: under a profile the profile rules already cover them
+    for k in ("USERPROFILE",):
+        v = os.environ.get(k, "").rstrip("\\/")
+        if len(v) > 3:
+            extra.add(v)
+    for a in sorted(extra, key=len, reverse=True):
+        text = re.sub(re.escape(a), lambda m: "%USERPROFILE%", text, flags=re.I)
+    text = re.sub(r"(?i)[A-Z]:[\\/]+Users[\\/]+[^\\/\r\n\"'<>|,;]+", lambda m: "%USERPROFILE%", text)
+    for u in sorted({user, os.environ.get("USERNAME", "")}, key=len, reverse=True):
+        if u and len(u) >= 3 and u.lower() not in SCRUB_KEEP_WORDS:
+            text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(u) + r"(?![A-Za-z0-9_])", lambda m: "<user>",
+                          text, flags=re.I)
+    return text
+
+
+def run_queued(q, log=None):
+    """Run every callback waiting in q. One that raises is logged and skipped, never stops the rest."""
+    while True:
+        try:
+            cb = q.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            cb()
+        except Exception as e:                                 # noqa: BLE001
+            try:
+                (log or (lambda m: print(m, file=sys.stderr)))("[ui] callback failed: %s: %s" % (type(e).__name__, e))
+            except Exception:                                  # noqa: BLE001
+                pass
+
+
+def file_sha16(path):
+    """First 16 hex characters of the file's SHA-256, or 'missing' / 'unreadable'."""
+    if not os.path.isfile(path):
+        return "missing"
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for c in iter(lambda: f.read(1 << 20), b""):
+                h.update(c)
+        return h.hexdigest()[:16]
+    except OSError:
+        return "unreadable"
+
+
+def newest_log(settings_file, prefix):
+    d = logs_dir(settings_file)
+    try:
+        names = [os.path.join(d, f) for f in os.listdir(d) if f.startswith(prefix + "-") and f.endswith(".log")]
+        return max(names, key=os.path.getmtime) if names else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def tail_lines(path, n=40):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            return f.read().decode("utf-8", "replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def gpu_info(timeout=5):
+    """GPU names and driver versions through PowerShell, best effort ('' when unavailable)."""
+    if os.name != "nt":
+        return ""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "Get-CimInstance Win32_VideoController | ForEach-Object "
+                            "{ $_.Name + ' (driver ' + $_.DriverVersion + ')' }"],
+                           capture_output=True, timeout=timeout, creationflags=0x08000000)
+        return r.stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def diagnostics_text(settings_file, version="", gpus=None, home=None, user=None):
+    """Plain-text block a player can paste into a help request. Home folder and user name are scrubbed."""
+    s = load_settings(settings_file)
+    base = os.path.dirname(os.path.abspath(settings_file))
+    st = setup_state(settings_file)
+    ready = ", ".join(ed for ed in EDITIONS if edition_ready(s, settings_file, ed)) or "none"
+    out = ["Hot Shots Golf launcher %s" % (version or "?"), "Windows: %s" % platform.platform(),
+           "Editions ready: %s" % ready,
+           "Setup state: %s" % ("no state file (older install)" if st is None else json.dumps(st, sort_keys=True)),
+           "EBOOT.elf SHA-256 (first 16): %s" % file_sha16(os.path.join(base, "EBOOT.elf")),
+           "jp127.elf SHA-256 (first 16): %s" % file_sha16(os.path.join(base, "ultimate", "data", "eboot", "jp127.elf")),
+           "GPU: %s" % ((gpus if gpus is not None else gpu_info()) or "unknown"), "", "Settings file:"]
+    try:
+        with open(settings_file, "r", encoding="utf-8", errors="replace") as f:
+            out.append(f.read().strip())
+    except OSError:
+        out.append("(none saved yet)")
+    for prefix, label in (("run", "Newest run log"), ("setup", "Newest setup log")):
+        p = newest_log(settings_file, prefix)
+        out += ["", "%s (%s), last 40 lines:" % (label, os.path.basename(p) if p else "none")]
+        out += tail_lines(p, 40) if p else ["(no log yet)"]
+    return scrub_text("\n".join(out), home, user)
 
 
 def folder_from_paths(paths):
@@ -986,7 +1254,7 @@ def run_gui(settings_file, drop_folder=""):
     unl_note.grid(row=3, column=1, sticky="w", padx=6)
     sv_note = ttk.Label(top, text="", foreground="#666", wraplength=620)
     sv_note.grid(row=4, column=1, sticky="w", padx=6)
-    banner = ttk.Label(top, text=NEEDS_SETUP_TEXT, foreground="#b00", wraplength=620, justify="left")
+    banner = ttk.Label(top, text=setup_text(settings_file), foreground="#b00", wraplength=620, justify="left")
     banner.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
     banner.grid_remove()
 
@@ -1048,7 +1316,8 @@ def run_gui(settings_file, drop_folder=""):
     su_ult = tk.BooleanVar(value=True)
     ttk.Checkbutton(su, text="Download the updates my folder lacks from Sony's update server (0.32 GB)",
                     variable=su_dl).grid(row=6, column=0, columnspan=3, sticky="w")
-    ttk.Checkbutton(su, text="Set up the Ultimate Edition too (its 27 Japanese updates: 1.73 GB more)",
+    ttk.Checkbutton(su, text="Also set up the Ultimate Edition (the Japanese 1.27 version shown in English, with "
+                         "extra characters; 1.73 GB more download)",
                     variable=su_ult).grid(row=7, column=0, columnspan=3, sticky="w")
     sbf = ttk.Frame(su)
     sbf.grid(row=8, column=0, columnspan=3, sticky="we", pady=4)
@@ -1073,8 +1342,18 @@ def run_gui(settings_file, drop_folder=""):
                     su_prog.stop()
                     rc = su_job["proc"].returncode if su_job["proc"] else 0
                     su_add("\n[setup] %s\n" % ("finished" if rc == 0 else "stopped, exit code %s" % rc))
+                    lp = su_job.get("log_path")
                     su_job["proc"] = None
                     refresh_all()
+                    if rc == 0:
+                        txt, col, tab = setup_done_branch(state.get("need"), setup_unfinished(state["file"]))
+                        nb.select(tab)
+                        show(txt, col)
+                    else:
+                        nb.select(0)
+                        su_add("[setup] Setup stopped before it finished. The output above is saved in %s\n"
+                               % (lp or "no log (the logs folder could not be written)"))
+                        show(SETUP_FAILED_TEXT + (" Log: %s" % lp if lp else ""), "#b00")
                 else:
                     su_add(item)
         except queue.Empty:
@@ -1090,6 +1369,11 @@ def run_gui(settings_file, drop_folder=""):
             su_add("[error] Pick the folder that holds your .pkg and .rap files first.\n")
             return
         dest = os.path.dirname(os.path.abspath(state["file"]))
+        problem = setup_preflight(dest, HERE)
+        if problem:
+            su_add("[error] %s\n" % problem)
+            messagebox.showerror("Cannot start setup", problem)
+            return
         argv = self_command("--setup", src, dest)
         if su_flash.get().strip():
             argv += ["--dev-flash", su_flash.get().strip()]
@@ -1104,13 +1388,41 @@ def run_gui(settings_file, drop_folder=""):
             su_add("[error] could not start: %s\n" % e)
             return
         su_job["proc"] = p
+        slog, su_job["log_path"] = open_setup_log(state["file"])
+        if slog is not None:
+            try:
+                slog.write(("[launcher] %s\n[launcher] %s\n\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                        scrub_text(subprocess.list2cmdline(argv)))).encode("utf-8"))
+            except OSError:
+                pass
         su_prog.start(12)
 
         def reader():
-            for raw in iter(p.stdout.readline, b""):
-                su_q.put(raw.decode("utf-8", "replace"))
-            p.wait()
-            su_q.put(None)
+            try:
+                for raw in iter(p.stdout.readline, b""):
+                    if slog is not None:
+                        try:
+                            slog.write(raw)
+                        except OSError:
+                            pass
+                    su_q.put(raw.decode("utf-8", "replace"))
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    p.wait()
+                except Exception:                              # noqa: BLE001
+                    pass
+                if slog is not None:
+                    try:
+                        slog.write(("\n[launcher] setup exited with code %s\n" % p.returncode).encode("utf-8"))
+                    except OSError:
+                        pass
+                    try:
+                        slog.close()
+                    except OSError:
+                        pass
+                su_q.put(None)
         threading.Thread(target=reader, daemon=True).start()
         root.after(150, su_pump)
 
@@ -1536,12 +1848,14 @@ def run_gui(settings_file, drop_folder=""):
     def refresh_banner():
         need = needs_setup(s, state["file"])
         state["need"] = need
+        banner.config(text=setup_text(state["file"]))
         if need:
             banner.grid()
         else:
             banner.grid_remove()
         for n in need_notes:
-            n.config(text="Set up the game first (Set up tab)." if need else "")
+            n.config(text=("Setup did not finish last time (Set up tab)." if setup_unfinished(state["file"])
+                           else "Set up the game first (Set up tab).") if need else "")
         return need
 
     def check():
@@ -1549,7 +1863,7 @@ def run_gui(settings_file, drop_folder=""):
         errs, warns = validate(cur, state["file"])
         head = "%s, profile %s\n" % (EDITIONS[cur["edition"]], cur["profile"])
         if refresh_banner():
-            show(NEEDS_SETUP_TEXT, "#b00")
+            show(setup_text(state["file"]), "#b00")
             return cur, errs
         if errs:
             show(head + "ERROR\n" + "\n".join(errs), "#b00")
@@ -1577,7 +1891,7 @@ def run_gui(settings_file, drop_folder=""):
         cur = commit()
         _, errs = check()
         if state.get("need"):
-            messagebox.showinfo("Set up the game first", NEEDS_SETUP_TEXT)
+            messagebox.showinfo("Set up the game first", setup_text(state["file"]))
             nb.select(0)
             su_entry.focus_set()
             return
@@ -1599,8 +1913,7 @@ def run_gui(settings_file, drop_folder=""):
                 if time.time() - t0 < EARLY_EXIT_S:
                     root.after(500, watch_start)
             elif rc != 0:
-                messagebox.showerror("The game stopped",
-                                     early_exit_message(rc, getattr(proc, "log_path", "")))
+                error_dialog("The game stopped", early_exit_message(rc, getattr(proc, "log_path", "")))
         root.after(500, watch_start)
 
     def choose_folder():
@@ -1612,20 +1925,27 @@ def run_gui(settings_file, drop_folder=""):
 
     # ---- updates (tools/hsg_update.py): at most one check a day, notes, Update now / Later / Skip
     ui_q = queue.Queue()
-    upd = {"win": None, "busy": False}
+    upd = {"win": None, "busy": False, "downloading": False}
     install_dir = os.environ.get("HSG_UPDATE_DIR") or (HERE if FROZEN else "")
 
     def ui_pump():
         try:
-            while True:
-                ui_q.get_nowait()()
-        except queue.Empty:
-            pass
-        root.after(200, ui_pump)
+            run_queued(ui_q)
+        finally:
+            reschedule(root, 200, ui_pump)
 
     def game_running():
         p = state.get("proc")
         return bool(p and p.poll() is None)
+
+    def on_root_close():
+        if upd["downloading"] and not messagebox.askyesno(
+                "Update in progress", "The launcher is installing an update. Quitting now can leave it "
+                                      "half installed. Quit anyway?"):
+            return
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_root_close)
 
     def finish_update(info):
         messagebox.showinfo("Updated", "Hot Shots Golf %s is installed. Your saves and settings were not "
@@ -1634,7 +1954,7 @@ def run_gui(settings_file, drop_folder=""):
             root.destroy()
 
     def show_update(info, manual=False):
-        if not U or (upd["win"] and upd["win"].winfo_exists()):
+        if not U or upd["downloading"] or (upd["win"] and upd["win"].winfo_exists()):
             return
         w = tk.Toplevel(root)
         upd["win"] = w
@@ -1658,6 +1978,10 @@ def run_gui(settings_file, drop_folder=""):
         btns = []
 
         def close(skip=False):
+            if upd["downloading"]:                              # a download is running: keep the window
+                msg.config(text="The update is downloading. Wait for it to finish; the launcher restarts "
+                                "when it is done.", foreground="#666")
+                return
             if skip:
                 update_pref(state["file"], "update_skip", info["tag"], s)
             w.destroy()
@@ -1670,6 +1994,7 @@ def run_gui(settings_file, drop_folder=""):
             if game_running():
                 messagebox.showinfo("Update", "Close the game first, then press Update now.", parent=w)
                 return
+            upd["downloading"] = True
             for b in btns:
                 b.config(state="disabled")
 
@@ -1680,17 +2005,38 @@ def run_gui(settings_file, drop_folder=""):
             def work():
                 try:
                     U.fetch_and_apply(info, install_dir, log=lambda m: ui_q.put(lambda: msg.config(text=m)), progress=prog)
-                except U.UpdateError as e:
-                    err = str(e)
+                except Exception as e:                            # noqa: BLE001  never leave the window stuck
+                    err = str(e) if isinstance(e, U.UpdateError) else (
+                        "The update did not finish (%s: %s). Your saves and settings were not touched. "
+                        "Try again later." % (type(e).__name__, e))
+
                     def fail():
+                        upd["downloading"] = False
+                        if not w.winfo_exists():
+                            return
                         for b in btns:
                             b.config(state="normal")
                         bar.config(value=0)
                         msg.config(text=err, foreground="#b00")
                     ui_q.put(fail)
                     return
-                ui_q.put(lambda: (w.destroy(), finish_update(info)))
-            threading.Thread(target=work, daemon=True).start()
+
+                def ok():
+                    upd["downloading"] = False
+                    try:
+                        if w.winfo_exists():
+                            w.destroy()
+                    except tk.TclError:
+                        pass
+                    finish_update(info)
+                ui_q.put(ok)
+            try:
+                threading.Thread(target=work, daemon=True).start()
+            except RuntimeError as e:                              # never leave the window stuck
+                upd["downloading"] = False
+                for b in btns:
+                    b.config(state="normal")
+                messagebox.showerror("Update", "The update could not start: %s" % e, parent=w)
 
         btns.append(ttk.Button(bb, text="Update now", command=go))
         btns.append(ttk.Button(bb, text="Later", command=close))
@@ -1714,6 +2060,8 @@ def run_gui(settings_file, drop_folder=""):
                 err = ""
             except U.UpdateError as e:
                 info, err = None, str(e)
+            except Exception as e:                            # noqa: BLE001  always show a result
+                info, err = None, "The update check failed (%s: %s). Try again later." % (type(e).__name__, e)
             upd["busy"] = False
 
             def done():
@@ -1729,8 +2077,65 @@ def run_gui(settings_file, drop_folder=""):
             ui_q.put(done)
         threading.Thread(target=work, daemon=True).start()
 
+    # ---- diagnostics: open the logs folder, copy a scrubbed help block to the clipboard
+    def open_logs_folder():
+        d = logs_dir(state["file"])
+        try:
+            os.makedirs(d, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(d)                                # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", d])
+        except OSError as e:
+            messagebox.showerror("Open logs folder", "Could not open %s (%s)." % (d, e))
+
+    diag = {"busy": False}
+
+    def copy_diagnostics():
+        if diag["busy"]:
+            return
+        diag["busy"] = True
+        prev_text = status.get("1.0", "end-1c")
+        prev_color = str(status.cget("fg"))
+        show(GATHERING_TEXT, "#666")
+
+        def work():
+            try:
+                ver = U.current_version() if U else ""
+                text = diagnostics_text(state["file"], ver)
+            except Exception as e:                            # noqa: BLE001
+                text = "Diagnostics could not be gathered: %s: %s" % (type(e).__name__, e)
+
+            def put():
+                diag["busy"] = False
+                if status_after_diag(status.get("1.0", "end-1c"), prev_text) == prev_text:
+                    show(prev_text, prev_color)
+                root.clipboard_clear()
+                root.clipboard_append(text)
+                root.update()
+                messagebox.showinfo("Copy diagnostics", "Diagnostics are on the clipboard. Paste them into "
+                                                        "your message when you ask for help.")
+            ui_q.put(put)
+        threading.Thread(target=work, daemon=True).start()
+
+    def error_dialog(title, text):
+        w = tk.Toplevel(root)
+        w.title(title)
+        w.transient(root)
+        ttk.Label(w, text=text, wraplength=520, justify="left").grid(row=0, column=0, columnspan=3, padx=12,
+                                                                     pady=12, sticky="w")
+        ttk.Button(w, text="Open logs folder", command=open_logs_folder).grid(row=1, column=0, padx=12, pady=(0, 12))
+        ttk.Button(w, text="Copy diagnostics", command=copy_diagnostics).grid(row=1, column=1, pady=(0, 12))
+        ttk.Button(w, text="OK", command=w.destroy).grid(row=1, column=2, padx=12, pady=(0, 12), sticky="e")
+        w.columnconfigure(2, weight=1)
+
     bf = ttk.Frame(root)
-    bf.pack(fill="x", padx=8, pady=8)
+    bf.pack(fill="x", padx=8, pady=(8, 0))
+    df = ttk.Frame(root)
+    df.pack(fill="x", padx=8, pady=(4, 8))
+    ttk.Label(df, text="Need help?", foreground="#666").pack(side="left")
+    ttk.Button(df, text="Open logs folder", command=open_logs_folder).pack(side="left", padx=4)
+    ttk.Button(df, text="Copy diagnostics", command=copy_diagnostics).pack(side="left")
     ttk.Button(bf, text="Check", command=check).pack(side="left")
     ttk.Button(bf, text="Settings folder...", command=choose_folder).pack(side="left", padx=4)
     if U:

@@ -15,6 +15,7 @@ Downloads go to <install>/downloads. An interrupted download resumes from its .p
 
 usage: hsg_fetch.py <download folder> [us|ult|all]      (developer check; setup calls fetch())
 """
+import errno
 import hashlib
 import http.client
 import os
@@ -173,6 +174,15 @@ def _why(ex):
     return str(ex)
 
 
+def _local_error(ex):
+    """True for a failure writing our own file (full disk, access denied, path too long), which a retry
+    cannot fix and which has nothing to do with the connection."""
+    if isinstance(ex, urllib.error.URLError) or not isinstance(ex, OSError):
+        return False
+    return ex.errno in (errno.ENOSPC, errno.EACCES, errno.EPERM, errno.EROFS, errno.ENAMETOOLONG) \
+        or getattr(ex, "winerror", None) in (5, 112, 206)
+
+
 def _download_one(e, dest, log, timeout=60, retries=3, sleep=time.sleep):
     """Fetch one entry to dest, resuming dest.part. Raises FetchError."""
     part = dest + ".part"
@@ -209,11 +219,21 @@ def _download_one(e, dest, log, timeout=60, retries=3, sleep=time.sleep):
             except urllib.error.HTTPError as ex:
                 if ex.code == 416:                      # our .part does not fit: start over
                     _remove(part)
-                elif ex.code in (403, 404, 410):
+                elif ex.code == 403:
+                    raise FetchError("Sony's update server refused the request for %s (HTTP 403). This is often a "
+                                     "network filter, a proxy or a region block, not a missing file. Try this "
+                                     "address in a web browser: %s\nIf your network needs a proxy, set the "
+                                     "HTTP_PROXY and HTTPS_PROXY environment variables before you run setup. "
+                                     "Or put that update package in your folder yourself and run setup again."
+                                     % (e.name, e.url()))
+                elif ex.code in (404, 410):
                     raise FetchError("Sony's update server no longer has %s (HTTP %d). Put that update package "
                                      "in your folder yourself and run setup again." % (e.name, ex.code))
                 last = ex
             except (urllib.error.URLError, OSError, http.client.HTTPException) as ex:
+                if _local_error(ex):                    # our own disk, not the network: setup explains it
+                    ex.filename = ex.filename or part
+                    raise
                 last = ex
             if not os.path.isfile(part) or os.path.getsize(part) < e.size:
                 if attempt < retries:
