@@ -3,7 +3,7 @@
 
 usage: hsg_setup.py --setup <folder with .pkg and .rap files, an RPCS3 folder, or an unpacked game folder> <install dir>
                     [--edition us|ult|auto] [--dev-flash <real dev_flash>] [--keep-staging]
-                    [--idps <32 hex characters>]
+                    [--idps <32 hex characters>] [--no-download] [--keep-downloads]
 
 (also reachable as `HotShotsGolfLauncher.exe --setup ...`)
 
@@ -22,6 +22,9 @@ What it does
      SHA-256.
   4. Fonts: copies a real dev_flash/data/font when the player gives one (--dev-flash), else
      installs the bundled free substitute font (fonts/, SIL OFL) under the names the runtime opens.
+  Updates the folder lacks (US 1.01 to 1.03, JP 01.01 to 01.27) are downloaded from Sony's update
+  server first (tools/hsg_fetch.py, checked against pinned SHA-256s) unless --no-download, so the
+  folder needs only the 1.00 game and the license. Then edition auto means both editions.
 
 The decryption keys are Sony's public PS3 keys. They are not in the repository: they come from
 work/keys/ps3keys.json (git-ignored) and the frozen launcher carries a copy
@@ -632,11 +635,15 @@ def self_info(data):
     """Header facts about a SELF: NPDRM content ID (or None), key type and revision."""
     if data[:4] != b"SCE\0":
         raise SetupError("The program file is not a PS3 executable (SELF).")
-    si = SelfInfo()
-    _ver, si.rev, _typ, si.meta, si.hsize, si.dsize = struct.unpack(">IHHIQQ", data[4:0x20])
-    (si.app_off, si.elf_off, si.phdr_off, si.shdr_off, si.seg_off, _vo,
-     si.ctrl_off, si.ctrl_size) = struct.unpack(">8Q", data[0x28:0x68])
-    si.ptype = struct.unpack(">I", data[si.app_off + 12:si.app_off + 16])[0]
+    try:
+        si = SelfInfo()
+        _ver, si.rev, _typ, si.meta, si.hsize, si.dsize = struct.unpack(">IHHIQQ", data[4:0x20])
+        (si.app_off, si.elf_off, si.phdr_off, si.shdr_off, si.seg_off, _vo,
+         si.ctrl_off, si.ctrl_size) = struct.unpack(">8Q", data[0x28:0x68])
+        si.ptype = struct.unpack(">I", data[si.app_off + 12:si.app_off + 16])[0]
+    except struct.error:
+        raise SetupError("The program file (EBOOT.BIN) is cut short or damaged (%d bytes). Copy the game "
+                         "or the update package again." % len(data))
     si.npd = None
     off, end = si.ctrl_off, si.ctrl_off + si.ctrl_size
     while off + 16 <= end and off + 16 <= len(data):
@@ -1018,12 +1025,138 @@ def _no_game_message(src, games, bad_notes):
     return "\n".join(lines + bad_notes)
 
 
-def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log=print, idps=None):
+def _fetch(want, dest, log, fetched):
+    """Download these official updates into <dest>/downloads -> list of PkgInfo."""
+    import hsg_fetch
+    try:
+        paths = hsg_fetch.fetch(want, os.path.join(dest, "downloads"), log)
+    except hsg_fetch.FetchError as e:
+        raise SetupError(str(e))
+    infos = []
+    for p in paths:
+        info = identify(p)
+        if info is None:
+            raise SetupError("The downloaded update %s could not be read. Delete the downloads folder in %s "
+                             "and run setup again." % (os.path.basename(p), dest))
+        infos.append(info)
+        if p not in fetched:
+            fetched.append(p)
+    return infos
+
+
+def _fetch_us(pkgs, raps, games, dest, log, fetched):
+    """Download the US updates the folder lacks. Checks first that the parts no server can give are
+    there (the 1.00 game and the license), and that the license opens update 1.03's program before
+    fetching the rest. -> the package list with the downloads added."""
+    import hsg_fetch
+    us = [p for p in pkgs if p.title == US_TITLE]
+    base = [p for p in us if p.kind == "base"]
+    inst = _best_game(games, (US_TITLE,))
+    miss = []
+    if not base and not inst:
+        miss.append("No 1.00 game package found. Setup needs the base game .pkg for World Invitational "
+                    "(US, %s), a file of about 3 GB. An unpacked game folder or an RPCS3 install works too." % US_TITLE)
+    elif inst and not base and inst.vkey() < (1, 1) and not inst.eboot:
+        miss.append("The game folder %s has no USRDIR/EBOOT.BIN, so it is not a complete copy of the game." % inst.path)
+    if not raps:
+        miss.append("The game's license file, UP9000-%s_00-0000111122223333.rap (16 bytes, from your own purchase), "
+                    "or from a PS3 console its .rif and act.dat from exdata plus the console ID (IDPS)." % US_TITLE)
+    if miss:
+        raise SetupError("US setup is missing:\n  - " + "\n  - ".join(miss) +
+                         "\nThe updates 1.01 to 1.03 are not needed in the folder: setup downloads them from "
+                         "Sony's update server.")
+    have = {p.vkey() for p in us if p.kind == "update"}
+    if inst and inst.vkey() >= (1, 1):          # an RPCS3-style install with the updates merged in
+        want = [] if (inst.vkey() >= (1, 3) or (1, 3) in have) else \
+            [e for e in hsg_fetch.entries(US_TITLE) if version_key(e.version) == (1, 3)]
+    else:
+        want = [e for e in hsg_fetch.entries(US_TITLE) if version_key(e.version) not in have]
+    if not want:
+        return pkgs
+    want.sort(key=lambda e: version_key(e.version) != (1, 3))      # the program first
+    got = []
+    if version_key(want[0].version) == (1, 3):
+        got = _fetch(want[:1], dest, log, fetched)
+        _license_opens_103(got, raps, log)
+        want = want[1:]
+    else:                                        # 1.03 is in the folder already: check it before fetching
+        _license_opens_103([p for p in us if p.kind == "update" and p.vkey() == (1, 3)], raps, log)
+    got += _fetch(want, dest, log, fetched) if want else []
+    return dedupe(pkgs + got)
+
+
+def _license_opens_103(infos, raps, log):
+    """Stop before any (further) download when the license does not open update 1.03's program."""
+    _info, blob = _newest_eboot(infos, log)
+    if blob is None:
+        return
+    if sha256_hex(decrypt_self(blob, make_rap_lookup(raps))) != KNOWN["us103"]:
+        raise SetupError("Your license does not open the 1.03 program: check that the .rap (or .rif) "
+                         "belongs to %s. Nothing else was downloaded." % US_TITLE)
+    log("[download] the license opens update 1.03")
+
+
+def _plain_us_base(pkgs, games):
+    """True when the plain 1.00 US game is here (a .pkg or an unpacked 1.00 folder): the Ultimate data build
+    was tested on that, not on an install with the updates merged in."""
+    inst = _best_game(games, (US_TITLE,))
+    return any(p.title == US_TITLE and p.kind == "base" for p in pkgs) or bool(inst and inst.vkey() <= (1, 0))
+
+
+def _fetch_ult(pkgs, games, dest, log, fetched):
+    """Download the Japanese updates 01.01 to 01.27 (the disc game's, BCJS30089) the folder lacks.
+    -> the package list with the downloads added."""
+    import hsg_fetch
+    base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
+    inst = _best_game(games, (US_TITLE,))
+    if not (os.path.isfile(os.path.join(dest, "game", "PARAM.SFO")) or base or (inst and inst.vkey() <= (1, 0))):
+        raise SetupError("The Ultimate Edition is built on the US game's data: put the 1.00 game package for "
+                         "World Invitational (US, %s) in the folder. Nothing was downloaded." % US_TITLE)
+    jp = [p for p in pkgs if p.title in JP_TITLES and p.kind == "update"]
+    disc = [p for p in jp if p.title == hsg_fetch.ULT_TITLE]
+    other = [p for p in jp if p.title != hsg_fetch.ULT_TITLE]
+    if other and not disc and len({p.vkey() for p in other}) >= 27:
+        return pkgs                              # a full set of another title's updates: use it as before
+    if other:
+        log("[download] using the disc game's updates (%s) instead of the %d %s package(s) in the folder"
+            % (hsg_fetch.ULT_TITLE, len(other), other[0].title))
+        pkgs = [p for p in pkgs if p not in other]
+    have = {p.vkey() for p in disc}
+    want = [e for e in hsg_fetch.entries(hsg_fetch.ULT_TITLE) if version_key(e.version) not in have]
+    if not want:
+        return pkgs
+    return dedupe(pkgs + _fetch(want, dest, log, fetched))
+
+
+def _drop_downloads(fetched, dest, log):
+    total = 0
+    for p in fetched:
+        try:
+            total += os.path.getsize(p)
+            os.remove(p)
+        except OSError:
+            pass
+    try:
+        os.rmdir(os.path.join(dest, "downloads"))
+    except OSError:
+        pass
+    if fetched:
+        log("[download] removed the %d downloaded update package(s) (%.2f GB): the game does not need them"
+            % (len(fetched), total / 1e9))
+
+
+def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log=print, idps=None,
+              download=False, keep_downloads=False):
     """The whole flow. Returns 0 on success, 2 on a plain user-facing failure.
 
     src is a folder of .pkg and .rap files, an RPCS3 folder (or its dev_hdd0), or an unpacked game
-    folder (PARAM.SFO and USRDIR); any mix of these in one folder works."""
+    folder (PARAM.SFO and USRDIR); any mix of these in one folder works.
+    download: fetch the official updates the folder lacks from Sony's update server (hsg_fetch.py),
+    so only the 1.00 game and the license are needed. With edition "auto" it then sets up both
+    editions. The downloads are deleted after a successful setup unless keep_downloads."""
     bad_notes = []
+    fetched = []
+    optional_ult = False          # Ultimate added by "auto" with downloads: its failure leaves the US result
     try:
         src = os.path.normpath(src)
         if not os.path.isdir(src):
@@ -1059,33 +1192,71 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
             if not has_jp and any(g.title in JP_TITLES for g in games):
                 log("[scan] the Japanese game folder is one merged install: Ultimate needs the 27 update "
                     "packages, so only the US game is set up")
-            edition = "both" if (has_us and has_jp) else ("us" if has_us else "ult")
+            if download and has_us:
+                if _plain_us_base(pkgs, games):
+                    edition, optional_ult = "both", True
+                else:
+                    edition = "us"
+                    log("[scan] the US game here is an install with its updates merged in; the Ultimate Edition "
+                        "is built from the plain 1.00 game package, so only the US game is set up")
+            else:
+                edition = "both" if (has_us and has_jp) else ("us" if has_us else "ult")
+                if has_us and not has_jp and not download:
+                    log("[scan] no Japanese updates in the folder and downloads are off: the Ultimate Edition "
+                        "is skipped")
         res = {}
         if edition in ("us", "both"):
+            if download:
+                pkgs = _fetch_us(pkgs, raps, games, dest, log, fetched)
             res["us"] = setup_us(pkgs, raps, dest, log, dev_flash, games)
         if edition in ("ult", "both"):
-            game = os.path.join(dest, "game")
-            if not os.path.isfile(os.path.join(game, "PARAM.SFO")):
-                # Ultimate only: the base game is still needed for its data.
-                base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
-                inst = _best_game(games, (US_TITLE,))
-                if base:
-                    log("[ult] extracting the US base game")
-                    _extract(base[0], game, log)
-                elif inst and inst.vkey() <= (1, 0):
-                    log("[ult] copying the US base game folder")
-                    _copy_tree(inst.path, game)
-            elif res.get("us") and _best_game(games, (US_TITLE,)) and                     _best_game(games, (US_TITLE,)).vkey() >= (1, 1) and                     not any(p.title == US_TITLE and p.kind == "base" for p in pkgs):
-                log("[ult] note: the US game here is an installed copy with updates merged in; "
-                    "the Ultimate data build has only been tested on the plain 1.00 base")
-            res["ult"] = setup_ultimate(pkgs, raps, dest, log, game, dev_flash, keep_staging, games)
+            try:
+                res["ult"] = _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, fetched,
+                                        res)
+            except SetupError as e:
+                if not optional_ult:
+                    raise
+                for line in str(e).splitlines():
+                    log("[error] " + line)
+                log("[ult] the Ultimate Edition was skipped; the US game is ready. Run setup again with the same "
+                    "folder to add the Ultimate Edition (finished downloads are kept).")
+                fetched[:] = [f for f in fetched if hsg_fetch_title(f) == US_TITLE]
         shutil.rmtree(os.path.join(dest, "work"), ignore_errors=True)
+        if not keep_downloads:
+            _drop_downloads(fetched, dest, log)
         log("[done] setup finished. Open HotShotsGolfLauncher.exe and press Save and Play.")
         return 0
     except SetupError as e:
         for line in (str(e).splitlines() + [n for n in bad_notes if n not in str(e)]):
             log("[error] " + line)
         return 2
+
+
+def hsg_fetch_title(path):
+    """Title ID in a downloaded update's file name (UP9000-NPUA80864_00-...)."""
+    m = re.search(r"-([A-Z]{4}\d{5})_", os.path.basename(path))
+    return m.group(1) if m else ""
+
+
+def _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, fetched, res):
+    """The Ultimate part of run_setup: download its updates if asked, then build it."""
+    if download:
+        pkgs = _fetch_ult(pkgs, games, dest, log, fetched)
+    game = os.path.join(dest, "game")
+    if not os.path.isfile(os.path.join(game, "PARAM.SFO")):
+        # Ultimate only: the base game is still needed for its data.
+        base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
+        inst = _best_game(games, (US_TITLE,))
+        if base:
+            log("[ult] extracting the US base game")
+            _extract(base[0], game, log)
+        elif inst and inst.vkey() <= (1, 0):
+            log("[ult] copying the US base game folder")
+            _copy_tree(inst.path, game)
+    elif res.get("us") and _best_game(games, (US_TITLE,)) and                     _best_game(games, (US_TITLE,)).vkey() >= (1, 1) and                     not any(p.title == US_TITLE and p.kind == "base" for p in pkgs):
+        log("[ult] note: the US game here is an installed copy with updates merged in; "
+            "the Ultimate data build has only been tested on the plain 1.00 base")
+    return setup_ultimate(pkgs, raps, dest, log, game, dev_flash, keep_staging, games)
 
 
 def main(argv=None):
@@ -1099,9 +1270,13 @@ def main(argv=None):
     ap.add_argument("--keep-staging", action="store_true")
     ap.add_argument("--idps", help="console ID for a .rif license from a PS3 console: 32 hex characters "
                                    "(or put idps.bin in the folder)")
+    ap.add_argument("--no-download", action="store_true",
+                    help="do not download missing official updates from Sony's update server")
+    ap.add_argument("--keep-downloads", action="store_true",
+                    help="keep the downloaded update packages in <install>/downloads after setup")
     a = ap.parse_args(argv)
     return run_setup(a.src, a.dest, a.edition, a.dev_flash, a.keep_staging, log=lambda s: print(s, flush=True),
-                     idps=a.idps)
+                     idps=a.idps, download=not a.no_download, keep_downloads=a.keep_downloads)
 
 
 if __name__ == "__main__":

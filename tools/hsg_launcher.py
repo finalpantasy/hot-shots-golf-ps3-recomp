@@ -17,9 +17,10 @@ Windows exe (HotShotsGolfLauncher.exe) so players need no Python.
     --ultimate-setup <args>                        run tools/build_ultimate_data.py (see its --help)
     --pkg-extract <in.pkg> <out dir>               extract a PS3 PKG (tools/pkg_extract.py)
     --setup <folder> <install dir> [--edition us|ult|both] [--dev-flash <dir>] [--idps <32 hex>]
-                                                   set up from your own .pkg and .rap files (or an RPCS3
+            [--no-download] [--keep-downloads]     set up from your own 1.00 .pkg and .rap (or an RPCS3
                                                    folder, or an unpacked game folder), no RPCS3 and no
-                                                   firmware (tools/hsg_setup.py)
+                                                   firmware; missing official updates are downloaded
+                                                   from Sony's update server (tools/hsg_setup.py)
     --update [--check] [--yes] [--no-restart]      look for a newer release and install it (hsg_update.py)
     <folder>                                       a folder given as the only argument (drop it on the exe)
                                                    opens the Set up tab with it filled in
@@ -787,6 +788,12 @@ def attach_stdio():
 
 # ------------------------------------------------------ first run, drag and drop
 
+def setup_choice_args(download, ultimate):
+    """--setup flags for the two Set up tab boxes. "auto" adds the Ultimate Edition when it can be built:
+    with downloads, from the plain 1.00 US game; without, only when the Japanese updates are in the folder."""
+    return ([] if download else ["--no-download"]) + ([] if ultimate else ["--edition", "us"])
+
+
 def edition_ready(s, settings_file, ed):
     """True when this edition has its decrypted program and a game folder (the files setup makes)."""
     cur = dict(s, edition=ed)
@@ -1011,12 +1018,12 @@ def run_gui(settings_file, drop_folder=""):
 
     # ---- Set up from the player's own .pkg and .rap files (tools/hsg_setup.py)
     su = tab("Set up")
-    ttk.Label(su, text=("Pick the one folder that holds your own game .pkg files (the 1.00 game and the "
-                        "updates) and the game's .rap license (or, for a game owned on a PS3 console, its .rif and act.dat). Setup finds each file by what is inside it, "
-                        "builds everything the game needs next to the launcher, and checks the result. "
-                        "No RPCS3 and no PS3 firmware are needed. If you also have the Japanese updates "
-                        "01.01 to 01.27 there, it sets up the Ultimate Edition too. The folder can also be an RPCS3 "
-                        "folder (or its dev_hdd0) with the game installed, or an unpacked game folder "
+    ttk.Label(su, text=("Pick the one folder that holds your own copy of the game: the 1.00 game .pkg and the "
+                        "game's .rap license (or, for a game owned on a PS3 console, its .rif and act.dat). "
+                        "Setup downloads the free official updates from Sony's update server, finds each file "
+                        "by what is inside it, builds everything the game needs next to the launcher, and "
+                        "checks the result. No RPCS3 and no PS3 firmware are needed. The folder can also be an "
+                        "RPCS3 folder (or its dev_hdd0) with the game installed, or an unpacked game folder "
                         "(PARAM.SFO and USRDIR). Drag the folder onto this window to fill the box."),
               wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
     su_src = tk.StringVar(value="")
@@ -1037,12 +1044,18 @@ def run_gui(settings_file, drop_folder=""):
                         "folder in the folder above and no .rap: 32 hex characters, or leave this blank "
                         "and put idps.bin in that folder."),
               foreground="#666", wraplength=540, justify="left").grid(row=5, column=1, sticky="w", padx=4)
+    su_dl = tk.BooleanVar(value=True)
+    su_ult = tk.BooleanVar(value=True)
+    ttk.Checkbutton(su, text="Download the updates my folder lacks from Sony's update server (0.32 GB)",
+                    variable=su_dl).grid(row=6, column=0, columnspan=3, sticky="w")
+    ttk.Checkbutton(su, text="Set up the Ultimate Edition too (its 27 Japanese updates: 1.73 GB more)",
+                    variable=su_ult).grid(row=7, column=0, columnspan=3, sticky="w")
     sbf = ttk.Frame(su)
-    sbf.grid(row=6, column=0, columnspan=3, sticky="we", pady=4)
+    sbf.grid(row=8, column=0, columnspan=3, sticky="we", pady=4)
     su_log = tk.Text(su, height=12, width=80, wrap="word", state="disabled")
-    su_log.grid(row=7, column=0, columnspan=3, sticky="we")
+    su_log.grid(row=9, column=0, columnspan=3, sticky="we")
     su_prog = ttk.Progressbar(su, mode="indeterminate")
-    su_prog.grid(row=8, column=0, columnspan=3, sticky="we", pady=2)
+    su_prog.grid(row=10, column=0, columnspan=3, sticky="we", pady=2)
     su_job = {"proc": None}
     su_q = queue.Queue()
 
@@ -1082,6 +1095,7 @@ def run_gui(settings_file, drop_folder=""):
             argv += ["--dev-flash", su_flash.get().strip()]
         if su_idps.get().strip():
             argv += ["--idps", su_idps.get().strip()]
+        argv += setup_choice_args(su_dl.get(), su_ult.get())
         su_add("[setup] install folder: %s\n" % dest)
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

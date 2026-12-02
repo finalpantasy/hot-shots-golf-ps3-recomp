@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 VERSION_FILE = """VSVersionInfo(
   ffi=FixedFileInfo(filevers=({a}, {b}, {c}, 0), prodvers=({a}, {b}, {c}, 0), mask=0x3f, flags=0x0,
@@ -73,7 +73,7 @@ def main():
            "--workpath", str(work / "build"), "--specpath", str(work),
            "--paths", str(TOOLS), "--version-file", str(vf),
            "--hidden-import", "build_ultimate_data", "--hidden-import", "jp127_english",
-           "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup", "--hidden-import", "hsg_update",
+           "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup", "--hidden-import", "hsg_update", "--hidden-import", "hsg_fetch",
            "--add-data", "%s%s." % (keys, sep), "--add-data", "%s%s." % (stamp, sep), "--add-data", "%s%sfonts" % (ROOT / "fonts", sep),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "message_text.tsv", sep,
                                      "translations/jp127"),

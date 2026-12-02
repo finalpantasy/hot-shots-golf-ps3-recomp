@@ -83,9 +83,9 @@ The release zip (`HotShotsGolfRecomp-<version>-win64.zip`) holds the launcher an
 
 **What you supply**
 
-One folder holding your own game files: the `.pkg` for the 1.00 game, the update packages 1.01 to 1.03, and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details.
+One folder holding two files from your own copy of the game: the `.pkg` for the 1.00 game and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) downloads the free official updates from Sony's update server and checks each against a pinned SHA-256, reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details.
 
-**Ultimate Edition.** Add the Japanese update packages 01.01 to 01.27 to the same folder and run setup again. It builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
+**Ultimate Edition.** Setup also downloads the Japanese disc game's updates 01.01 to 01.27 (1.73 GB) and builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
 
 **Start the game**
 
