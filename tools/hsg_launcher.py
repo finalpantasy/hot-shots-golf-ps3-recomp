@@ -16,6 +16,9 @@ Windows exe (HotShotsGolfLauncher.exe) so players need no Python.
     --out-file <file>                              also write the --print-command text there
     --ultimate-setup <args>                        run tools/build_ultimate_data.py (see its --help)
     --pkg-extract <in.pkg> <out dir>               extract a PS3 PKG (tools/pkg_extract.py)
+    --setup <folder> <install dir> [--edition us|ult|both] [--dev-flash <dir>]
+                                                   set up from your own .pkg and .rap files, no
+                                                   RPCS3 and no firmware (tools/hsg_setup.py)
 
 Editions (two separate game exes, each with its own paths):
   us   Hot Shots Golf: World Invitational (US 1.03). Exe next to the launcher, or
@@ -715,12 +718,23 @@ def run_tool(args):
         import build_ultimate_data
         sys.argv = ["build_ultimate_data"] + args[1:]
         return build_ultimate_data.main()
+    if args[0] == "--setup":
+        import hsg_setup
+        return hsg_setup.main(args[1:])
     if args[0] == "--pkg-extract":
         import runpy
         script = pkg_extract_script()
-        if not script:
-            print("[error] pkg_extract.py is not available in this build.")
-            return 2
+        if not script:                    # no external extractor in this build: use the built-in reader
+            import hsg_setup
+            try:
+                p = hsg_setup.Pkg(args[1])
+                n = p.extract(args[2])
+                p.close()
+            except (hsg_setup.SetupError, OSError) as e:
+                print("[error] extraction failed: %s" % e)
+                return 1
+            print("%d files -> %s" % (n, args[2]))
+            return 0
         sys.argv = [script] + args[1:]
         try:
             runpy.run_path(script, run_name="__main__")
@@ -836,6 +850,93 @@ def run_gui(settings_file):
         if hint:
             ttk.Label(f, text=hint, foreground="#666", wraplength=520).grid(
                 row=r + 1, column=1, sticky="w", padx=4)
+
+    # ---- Set up from the player's own .pkg and .rap files (tools/hsg_setup.py)
+    su = tab("Set up")
+    ttk.Label(su, text=("Pick the one folder that holds your own game .pkg files (the 1.00 game and the "
+                        "updates) and the game's .rap license. Setup finds each file by what is inside it, "
+                        "builds everything the game needs next to the launcher, and checks the result. "
+                        "No RPCS3 and no PS3 firmware are needed. If you also have the Japanese updates "
+                        "01.01 to 01.27 there, it sets up the Ultimate Edition too."),
+              wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+    su_src = tk.StringVar(value="")
+    su_flash = tk.StringVar(value="")
+    ttk.Label(su, text="Folder with .pkg and .rap").grid(row=1, column=0, sticky="w", pady=2)
+    ttk.Entry(su, textvariable=su_src, width=52).grid(row=1, column=1, sticky="we", padx=4)
+    ttk.Button(su, text="Browse", command=lambda: browse_into(su_src)).grid(row=1, column=2)
+    ttk.Label(su, text="Your dev_flash (optional)").grid(row=2, column=0, sticky="w", pady=2)
+    ttk.Entry(su, textvariable=su_flash, width=52).grid(row=2, column=1, sticky="we", padx=4)
+    ttk.Button(su, text="Browse", command=lambda: browse_into(su_flash)).grid(row=2, column=2)
+    ttk.Label(su, text="Leave this blank to use the free substitute font that comes with the launcher.",
+              foreground="#666").grid(row=3, column=1, sticky="w", padx=4)
+    sbf = ttk.Frame(su)
+    sbf.grid(row=4, column=0, columnspan=3, sticky="we", pady=4)
+    su_log = tk.Text(su, height=12, width=80, wrap="word", state="disabled")
+    su_log.grid(row=5, column=0, columnspan=3, sticky="we")
+    su_prog = ttk.Progressbar(su, mode="indeterminate")
+    su_prog.grid(row=6, column=0, columnspan=3, sticky="we", pady=2)
+    su_job = {"proc": None}
+    su_q = queue.Queue()
+
+    def su_add(text):
+        su_log.config(state="normal")
+        su_log.insert("end", text)
+        su_log.see("end")
+        su_log.config(state="disabled")
+
+    def su_pump():
+        try:
+            while True:
+                item = su_q.get_nowait()
+                if item is None:
+                    su_prog.stop()
+                    rc = su_job["proc"].returncode if su_job["proc"] else 0
+                    su_add("\n[setup] %s\n" % ("finished" if rc == 0 else "stopped, exit code %s" % rc))
+                    su_job["proc"] = None
+                    refresh_all()
+                else:
+                    su_add(item)
+        except queue.Empty:
+            pass
+        if su_job["proc"]:
+            root.after(150, su_pump)
+
+    def su_start():
+        src = su_src.get().strip()
+        if su_job["proc"]:
+            return
+        if not src or not os.path.isdir(src):
+            su_add("[error] Pick the folder that holds your .pkg and .rap files first.\n")
+            return
+        dest = os.path.dirname(os.path.abspath(state["file"]))
+        argv = self_command("--setup", src, dest)
+        if su_flash.get().strip():
+            argv += ["--dev-flash", su_flash.get().strip()]
+        su_add("[setup] install folder: %s\n" % dest)
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, creationflags=0x08000000 if os.name == "nt" else 0)
+        except OSError as e:
+            su_add("[error] could not start: %s\n" % e)
+            return
+        su_job["proc"] = p
+        su_prog.start(12)
+
+        def reader():
+            for raw in iter(p.stdout.readline, b""):
+                su_q.put(raw.decode("utf-8", "replace"))
+            p.wait()
+            su_q.put(None)
+        threading.Thread(target=reader, daemon=True).start()
+        root.after(150, su_pump)
+
+    def su_stop():
+        p = su_job["proc"]
+        if p and p.pid:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+    ttk.Button(sbf, text="Set up from my files", command=su_start).pack(side="left")
+    ttk.Button(sbf, text="Stop", command=su_stop).pack(side="left", padx=6)
 
     # ---- Display
     d = tab("Display")
@@ -1324,7 +1425,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if FROZEN and argv:
         attach_stdio()
-    if argv and argv[0] in ("--ultimate-setup", "--pkg-extract"):
+    if argv and argv[0] in ("--ultimate-setup", "--pkg-extract", "--setup"):
         return run_tool(argv)
     ap = argparse.ArgumentParser(description="Hot Shots Golf launcher")
     ap.add_argument("--settings", help="settings file or folder (default: hsg_settings.json beside the launcher)")

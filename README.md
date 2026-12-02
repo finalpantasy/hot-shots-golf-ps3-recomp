@@ -80,22 +80,15 @@ The release zip (`HotShotsGolfRecomp-<version>-win64.zip`) holds the launcher an
 - `HotShotsGolfRecomp.exe`: the US 1.03 game, about 264 MB, no extra DLLs.
 - `ultimate/HotShotsGolfRecomp.exe`: the Ultimate Edition (Japanese 1.27 with English text).
 
-**What you supply, in the same folder as the exe**
+**What you supply**
 
-| Item | Where | How to get it |
-| --- | --- | --- |
-| `EBOOT.elf` | next to the exe | The decrypted executable from the official 1.03 update for the US game (`NPUA80864`). The exe checks it against a known hash and refuses any other file. |
-| `game/` | next to the exe | The extracted base game: `PARAM.SFO` and `USRDIR/` from the 1.00 package. |
-| `dev_flash/` | next to the exe | The firmware folder from your own `PS3UPDAT.PUP`. The game needs its fonts (`data/font/`). |
-| `hdd0/game/NPUA80864/USRDIR/` (optional) | under this folder | The data files from the official 1.01 and 1.02 updates, every file except `EBOOT.BIN`, with 1.02 copied over 1.01. They add Toro and Kuro and the other 1.02 data. |
+One folder holding your own game files: the `.pkg` for the 1.00 game, the update packages 1.01 to 1.03, and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details.
 
-The official executables are encrypted with a per-game license file. You decrypt `EBOOT.elf` with your own license, for example in RPCS3. The project does not supply one. [docs/INSTALL.md](docs/INSTALL.md) walks through every step, from your packages to a running game.
-
-**Ultimate Edition.** The launcher builds the game data from your US base game and the extracted Japanese updates 01.01 to 01.27, and can extract the update `.pkg` files first. You also supply the decrypted JP 1.27 `EBOOT.elf`. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
+**Ultimate Edition.** Add the Japanese update packages 01.01 to 01.27 to the same folder and run setup again. It builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
 
 **Start the game**
 
-1. Put the items next to the exe.
+1. Unzip the release, then run setup as above.
 2. Double-click `HotShotsGolfLauncher.exe`, pick the edition, check the settings, and press Save and Play. You can also run the exe with flags, for example:
    `HotShotsGolfRecomp.exe --elf EBOOT.elf --game-dir game --dev-flash dev_flash --width 1920 --height 1080 --aspect fit`
    All flags are in [docs/CLI.md](docs/CLI.md).

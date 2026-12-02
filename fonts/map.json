@@ -1,0 +1,14 @@
+{
+  "note": "Free stand-in for the PS3 firmware fonts, which cannot be redistributed. M PLUS 1p (SIL Open Font License 1.1, see OFL.txt) with its vertical metrics (hhea and OS/2 ascent, descent, line gap) changed to the firmware font's values so text keeps the game's size and line spacing; no glyphs changed. Key = file name the runtime opens under dev_flash/data/font, value = file in this folder.",
+  "map": {
+    "SCE-PS3-RD-R-LATIN2.TTF": "MPLUS1p-Medium.ttf",
+    "SCE-PS3-RD-R-LATIN.TTF": "MPLUS1p-Medium.ttf",
+    "SCE-PS3-RD-L-LATIN.TTF": "MPLUS1p-Medium.ttf",
+    "SCE-PS3-RD-B-LATIN.TTF": "MPLUS1p-Bold.ttf",
+    "SCE-PS3-SR-R-LATIN.TTF": "MPLUS1p-Medium.ttf",
+    "SCE-PS3-SR-R-LATIN2.TTF": "MPLUS1p-Medium.ttf"
+  },
+  "licenses": [
+    "OFL.txt"
+  ]
+}

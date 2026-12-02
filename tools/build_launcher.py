@@ -13,7 +13,10 @@ Bundled inside the exe:
   translations/jp127/capsule_labels.tsv + .rgba.z           English capsule machine labels
   translations/jp127/grind_labels.rgba.z                    Ticket Pts / Tickets results labels
   external/ps3recomp/tools/pkg_extract.py (when present)    PKG extractor (--pkg-extract)
-The exe holds no game data, keys or textures. The build files go to work/launcher-build.
+  work/keys/ps3keys.json (git-ignored)                      Sony's public PS3 keys for --setup (hsg_setup.py);
+                                                            the build stops with a message when it is missing
+  fonts/                                                    free substitute fonts (M PLUS 1p, SIL OFL)
+The exe holds no game data or textures. It carries the public PS3 keys, which stay out of git. The build files go to work/launcher-build.
 """
 import argparse
 import os
@@ -50,6 +53,12 @@ def main():
     except ImportError:
         print("PyInstaller is not installed: python -m pip install pyinstaller", file=sys.stderr)
         return 2
+    keys = ROOT / "work" / "keys" / "ps3keys.json"
+    if not keys.is_file():
+        print("The PS3 key file is missing: %s\n"
+              "It is git-ignored on purpose. Run: python tools/make_keyfile.py (it reads RPCS3's "
+              "Crypto/key_vault.cpp), then run this again. Nothing was built." % keys, file=sys.stderr)
+        return 2
     work = ROOT / "work" / "launcher-build"
     work.mkdir(parents=True, exist_ok=True)
     a1, b1, c1 = (int(x) for x in VERSION.split("."))
@@ -61,7 +70,8 @@ def main():
            "--workpath", str(work / "build"), "--specpath", str(work),
            "--paths", str(TOOLS), "--version-file", str(vf),
            "--hidden-import", "build_ultimate_data", "--hidden-import", "jp127_english",
-           "--hidden-import", "Crypto.Cipher.AES",
+           "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup",
+           "--add-data", "%s%s." % (keys, sep), "--add-data", "%s%sfonts" % (ROOT / "fonts", sep),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "message_text.tsv", sep,
                                      "translations/jp127"),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "rare_labels.dxt5.z", sep,
