@@ -17,11 +17,22 @@ Put all of these in one folder. Subfolders are fine, and extra files are ignored
 
 The 1.03 executable is encrypted with the game's license. The port runs only the decrypted 1.03 executable, `EBOOT.elf`, and it refuses any other file. Setup decrypts it for you and checks it. Without the license file there is no `EBOOT.elf`.
 
+### Other things you can point setup at
+
+The folder does not have to hold packages. Setup also takes either of these, and tells them apart by what is inside:
+
+| You have | Point setup at | Notes |
+| --- | --- | --- |
+| A game already installed in RPCS3 | The RPCS3 folder, its `dev_hdd0` folder, or `dev_hdd0\game\NPUA80864` | Updates 1.01 to 1.03 must already be installed there. Setup reads the license from `dev_hdd0\home\<user>\exdata`. RPCS3 itself is not needed, and setup changes nothing in that folder |
+| A game folder you unpacked yourself | The folder that holds `PARAM.SFO` and `USRDIR` (or the `PS3_GAME` folder of a disc dump) | The `.rap` can sit inside it or beside it. The folder must hold the 1.03 state, or setup asks for update 1.03 |
+
+These folders supply the US game only. The Ultimate Edition still needs the Japanese update packages 01.01 to 01.27, because its build layers them one at a time.
+
 ## Steps
 
 1. **Unzip the release** to a folder you can write to, for example `D:\Games\HotShotsGolf`. Not `Program Files`: the game keeps its saves, caches and logs in this folder.
 
-2. **Run setup.** Double-click `HotShotsGolfLauncher.exe`, open the **Set up** tab, pick the folder that holds your packages and license, and press **Set up from my files**. The log shows each step. It takes a few minutes, mostly extracting the 3 GB base game.
+2. **Run setup.** Double-click `HotShotsGolfLauncher.exe`. With no game installed yet, it opens on the **Set up** tab with the folder box ready. Pick the folder that holds your packages and license, or drag that folder onto the window (or onto `HotShotsGolfLauncher.exe`), then press **Set up from my files**. The log shows each step. It takes a few minutes, mostly extracting the 3 GB base game.
 
    Or run it from PowerShell in the install folder:
 
@@ -44,7 +55,9 @@ Setup reads each `.pkg` header and its `PARAM.SFO`, so it knows the game, the ve
 3. Copies the data from updates 1.01 and 1.02 into `hdd0\game\NPUA80864\USRDIR\`, 1.02 over 1.01. They add Toro and Kuro and other content. Update 1.03 changes only the executable.
 4. Installs the fonts into `dev_flash\data\font\`.
 
-When something is missing, setup says which file and what it is, for example: `The game's license file, UP9000-NPUA80864_00-0000111122223333.rap`. If a package is not complete or not a PS3 package, setup skips it and says so.
+When something is missing, setup says which file and what it is, for example: `Update 1.03 is missing: it holds the program`. If a package is cut short or not a PS3 package, setup skips it and names it, and repeats the name at the end when the game needed that file.
+
+With an RPCS3 or unpacked game folder, setup decrypts the `EBOOT.BIN` in that folder with the same keys and the same hash check, then copies the folder into `game\`. The update data is already merged into it, so there is no `hdd0\` layer.
 
 The finished folder:
 
@@ -75,14 +88,24 @@ More about the Ultimate Edition is in `PLAYING.md` in the zip.
 
 | Message | Fix |
 | --- | --- |
-| Setup: `... is missing` | Add the file it names to your folder and run setup again |
-| Setup: `not the supported US 1.03 one` | Setup printed the hash it got. Make sure the 1.03 update is in the folder and the `.rap` belongs to this game |
-| Setup: `license file does not match` | The `.rap` is for another title. Use the one named `UP9000-NPUA80864_00-0000111122223333.rap` |
+| `No 1.00 game package found` | Add the base game `.pkg` (about 3 GB), or point setup at an RPCS3 or unpacked game folder |
+| `Update 1.03 is missing: it holds the program` | Add `UP9000-NPUA80864_00-0000111122223333-A0103-V0100-PE.pkg`. Updates 1.01 and 1.02 get the same message, with `A0101` and `A0102`, when they are missing |
+| `This .rap is for a different game (content ID ...)` | The message gives the content ID of the `.rap` you supplied and the one the game needs. Use `UP9000-NPUA80864_00-0000111122223333.rap` |
+| `the .rap does not match it` | The `.rap` has the right name but is damaged or from another purchase. Use the original 16-byte file |
+| `<file>.pkg is damaged or not a PS3 package` | The file is cut short or is not a PS3 package. Download it again, or take it out of the folder |
+| `This RPCS3 folder has no Hot Shots Golf installed` | Install the game in RPCS3 (File, Install .pkg), or give setup the `.pkg` files |
+| `not the supported US 1.03 one` | Setup printed the hash it got. Make sure the newest update is 1.03 and the `.rap` belongs to this game |
 | `Game files not found` | The message says which file is MISSING and where it looked. Run setup again |
 | `Unsupported or unreadable EBOOT.elf` | The file is not the decrypted 1.03 executable. Run setup again and check the hash it prints |
 | `Unsupported title ID` | `game\PARAM.SFO` is not from the US game `NPUA80864` |
 
 Each run writes its output to `logs\run-<date-time>.log` next to the launcher. Attach the newest log when you report a problem.
+
+## Updates
+
+At most once a day, the launcher asks GitHub for the list of releases. Releases of this port are pre-releases, so it reads the full list and takes the newest version. If that version is newer than the launcher, a window shows the release notes with **Update now**, **Later** and **Skip this version**. The **Check once a day** box turns the check off, and **Check for updates** asks right away.
+
+**Update now** downloads the zip and its `.sha256` file and compares the hash. If the hash differs, nothing is unpacked. Otherwise it replaces only program files: the two game executables, the launcher, the fonts, the docs and the license. It never touches `game\`, `hdd0\`, `hdd1\`, saves, profiles, `hsg_settings.json`, `EBOOT.elf`, the Ultimate data, `dev_flash\` or `logs\`. The old files are renamed aside first and put back if anything fails, for example when the game is still running. Then the launcher restarts. From a command line, `HotShotsGolfLauncher.exe --update` checks and `--update --yes` installs (see [CLI.md](CLI.md)).
 
 ## Building the launcher from source
 

@@ -16,6 +16,7 @@ Bundled inside the exe:
   work/keys/ps3keys.json (git-ignored)                      Sony's public PS3 keys for --setup (hsg_setup.py);
                                                             the build stops with a message when it is missing
   fonts/                                                    free substitute fonts (M PLUS 1p, SIL OFL)
+  hsg_version.txt                                           the launcher's version, for the update check
 The exe holds no game data or textures. It carries the public PS3 keys, which stay out of git. The build files go to work/launcher-build.
 """
 import argparse
@@ -26,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 VERSION_FILE = """VSVersionInfo(
   ffi=FixedFileInfo(filevers=({a}, {b}, {c}, 0), prodvers=({a}, {b}, {c}, 0), mask=0x3f, flags=0x0,
@@ -64,14 +65,16 @@ def main():
     a1, b1, c1 = (int(x) for x in VERSION.split("."))
     vf = work / "version.txt"
     vf.write_text(VERSION_FILE.format(a=a1, b=b1, c=c1, v=VERSION), encoding="utf-8")
+    stamp = work / "hsg_version.txt"
+    stamp.write_text(VERSION, encoding="utf-8")
     sep = os.pathsep
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
            "--name", "HotShotsGolfLauncher", "--distpath", a.out,
            "--workpath", str(work / "build"), "--specpath", str(work),
            "--paths", str(TOOLS), "--version-file", str(vf),
            "--hidden-import", "build_ultimate_data", "--hidden-import", "jp127_english",
-           "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup",
-           "--add-data", "%s%s." % (keys, sep), "--add-data", "%s%sfonts" % (ROOT / "fonts", sep),
+           "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup", "--hidden-import", "hsg_update",
+           "--add-data", "%s%s." % (keys, sep), "--add-data", "%s%s." % (stamp, sep), "--add-data", "%s%sfonts" % (ROOT / "fonts", sep),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "message_text.tsv", sep,
                                      "translations/jp127"),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "rare_labels.dxt5.z", sep,

@@ -127,15 +127,168 @@ class Identify(unittest.TestCase):
         lines = []
         rc = S.run_setup(self.d, os.path.join(self.d, "inst"), log=lines.append)
         self.assertEqual(rc, 2)
-        self.assertIn("No Hot Shots Golf packages found", "\n".join(lines))
+        self.assertIn("No Hot Shots Golf files found", "\n".join(lines))
         self.pkg("u.pkg", "NPUA80864", "HG", "01.01")
         lines = []
         rc = S.run_setup(self.d, os.path.join(self.d, "inst"), log=lines.append)
         text = "\n".join(lines)
         self.assertEqual(rc, 2)
-        self.assertIn("1.00 game package", text)
-        self.assertIn("01.03 update package", text)
+        self.assertIn("No 1.00 game package found", text)
+        self.assertIn("Update 1.03 is missing: it holds the program", text)
         self.assertIn(".rap", text)
+
+
+CID = "UP9000-NPUA80864_00-0000111122223333"
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class PlainErrors(unittest.TestCase):
+    """Every way setup can fail names the file and the fix."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.dest = os.path.join(self.d, "inst")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pkg(self, name, title, cat, ver, eboot=True, sub=""):
+        files = {"PARAM.SFO": make_sfo(TITLE_ID=title, CATEGORY=cat, APP_VER=ver)}
+        if eboot:
+            files["USRDIR/EBOOT.BIN"] = b"SCE\0stub"
+        p = os.path.join(self.d, "src", sub, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        make_pkg(p, CID, files)
+        return p
+
+    def rap(self, name=CID + ".rap"):
+        p = os.path.join(self.d, "src", name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(b"\1" * 16)
+        return p
+
+    def run_setup(self, src=None):
+        lines = []
+        rc = S.run_setup(src or os.path.join(self.d, "src"), self.dest, log=lines.append)
+        self.assertEqual(rc, 2)
+        return "\n".join(lines)
+
+    def full_set(self, skip=()):
+        for v in ("01.01", "01.02", "01.03"):
+            if v not in skip:
+                self.pkg("u%s.pkg" % v, "NPUA80864", "HG", v)
+        if "base" not in skip:
+            self.pkg("base.pkg", "NPUA80864", "DG", "01.00")
+        if "rap" not in skip:
+            self.rap()
+
+    def test_no_base_package(self):
+        self.full_set(skip=("base",))
+        self.assertIn("No 1.00 game package found", self.run_setup())
+
+    def test_update_103_missing_holds_the_program(self):
+        self.full_set(skip=("01.03",))
+        self.assertIn("Update 1.03 is missing: it holds the program", self.run_setup())
+
+    def test_update_101_missing_holds_game_data(self):
+        self.full_set(skip=("01.01",))
+        text = self.run_setup()
+        self.assertIn("Update 1.01 is missing", text)
+        self.assertIn("A0101", text)
+
+    def test_no_rap_names_the_file(self):
+        self.full_set(skip=("rap",))
+        self.assertIn(CID + ".rap", self.run_setup())
+
+    def test_truncated_pkg_is_named_as_damaged(self):
+        self.full_set()
+        p = self.pkg("half.pkg", "NPUA80864", "HG", "01.02", sub="more")
+        os.remove(os.path.join(self.d, "src", "u01.02.pkg"))
+        data = open(p, "rb").read()
+        open(p, "wb").write(data[:len(data) // 2])
+        text = self.run_setup()
+        self.assertIn("half.pkg is damaged: only", text)
+        self.assertIn("Download it again", text)
+
+    def test_text_file_named_pkg_is_not_a_package(self):
+        self.full_set()
+        bad = os.path.join(self.d, "src", "notes.pkg")
+        open(bad, "wb").write(b"this is not a package" * 20)
+        os.remove(os.path.join(self.d, "src", "base.pkg"))
+        text = self.run_setup()
+        self.assertIn("notes.pkg is damaged or not a PS3 package", text)
+        self.assertIn("No 1.00 game package found", text)
+
+    def test_rap_for_a_different_game_names_both_ids(self):
+        self.full_set(skip=("rap",))
+        self.rap("UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap")
+        real = S.decrypt_self
+
+        def fake(blob, lookup):
+            if lookup(CID) is None:
+                raise S.MissingRap(CID, lookup.files)
+            return b""
+        S.decrypt_self = fake
+        try:
+            text = self.run_setup()
+        finally:
+            S.decrypt_self = real
+        self.assertIn("This .rap is for a different game (content ID UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP)", text)
+        self.assertIn(CID + ".rap", text)
+
+    def test_unpacked_game_for_another_title(self):
+        g = os.path.join(self.d, "src", "other")
+        os.makedirs(os.path.join(g, "USRDIR"))
+        open(os.path.join(g, "PARAM.SFO"), "wb").write(make_sfo(TITLE_ID="BLUS30001", CATEGORY="DG", APP_VER="01.00"))
+        text = self.run_setup()
+        self.assertIn("is BLUS30001, not Hot Shots Golf", text)
+
+    def test_rpcs3_folder_without_the_game(self):
+        os.makedirs(os.path.join(self.d, "src", "dev_hdd0", "game", "OTHER"))
+        text = self.run_setup()
+        self.assertIn("This RPCS3 folder has no Hot Shots Golf installed", text)
+        self.assertIn("NPUA80864", text)
+
+    def test_unpacked_base_only_asks_for_update_103(self):
+        g = os.path.join(self.d, "src", "NPUA80864")
+        os.makedirs(os.path.join(g, "USRDIR"))
+        open(os.path.join(g, "PARAM.SFO"), "wb").write(make_sfo(TITLE_ID="NPUA80864", CATEGORY="DG", APP_VER="01.00"))
+        open(os.path.join(g, "USRDIR", "EBOOT.BIN"), "wb").write(b"SCE\0stub")
+        self.rap()
+        text = self.run_setup()
+        self.assertIn("Update 1.03 is missing: it holds the program", text)
+        self.assertIn("version 01.00", text)
+
+    def test_missing_folder_says_how_to_pick_one(self):
+        lines = []
+        self.assertEqual(S.run_setup(os.path.join(self.d, "nope"), self.dest, log=lines.append), 2)
+        self.assertIn("does not exist. Pick the folder", "\n".join(lines))
+
+
+@unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+class InstalledFolders(unittest.TestCase):
+    def test_rpcs3_layout_is_found_with_its_rap(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = os.path.join(d, "dev_hdd0", "game", "NPUA80864")
+            os.makedirs(os.path.join(g, "USRDIR"))
+            open(os.path.join(g, "PARAM.SFO"), "wb").write(make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER="01.03"))
+            ex = os.path.join(d, "dev_hdd0", "home", "00000001", "exdata")
+            os.makedirs(ex)
+            open(os.path.join(ex, CID + ".rap"), "wb").write(b"\2" * 16)
+            for start in (d, os.path.join(d, "dev_hdd0"), g):
+                pkgs, raps, bad, games = S.scan_all(start)
+                self.assertEqual([x.title for x in games], ["NPUA80864"], start)
+                self.assertEqual([x.version for x in games], ["01.03"], start)
+                self.assertEqual([os.path.basename(r) for r in raps], [CID + ".rap"], start)
+
+    def test_ps3_game_subfolder_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = os.path.join(d, "PS3_GAME")
+            os.makedirs(os.path.join(g, "USRDIR"))
+            open(os.path.join(g, "PARAM.SFO"), "wb").write(make_sfo(TITLE_ID="NPUA80864", APP_VER="01.00"))
+            self.assertEqual(S.read_installed(d).path, g)
 
 
 class Versions(unittest.TestCase):
@@ -190,6 +343,18 @@ class RealDecrypt(unittest.TestCase):
             S.decrypt_self(blob, S.make_rap_lookup([]))
         self.assertIn("UP9000-NPUA80864_00-0000111122223333.rap", str(c.exception))
 
+    def test_rap_with_another_name_says_different_game(self):
+        if not os.path.isfile(RAP):
+            self.skipTest("rap not present")
+        blob = self.eboot(US_UPD, "0103")
+        with tempfile.TemporaryDirectory() as d:
+            other = os.path.join(d, "UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP.rap")
+            with open(other, "wb") as f:
+                f.write(open(RAP, "rb").read())
+            with self.assertRaises(S.MissingRap) as c:
+                S.decrypt_self(blob, S.make_rap_lookup([other]))
+        self.assertIn("different game (content ID UP0001-NPUA00001_00-ABCDEFGHIJKLMNOP)", str(c.exception))
+
     def test_jp_127(self):
         elf = S.decrypt_self(self.eboot(JP_UPD, "0127"), S.make_rap_lookup([]))
         self.assertEqual(S.sha256_hex(elf), S.KNOWN["jp127"])
@@ -202,8 +367,9 @@ class RealDecrypt(unittest.TestCase):
             bad = os.path.join(d, "UP9000-NPUA80864_00-0000111122223333.rap")
             with open(bad, "wb") as f:
                 f.write(hashlib.md5(b"x").digest())
-            with self.assertRaises(S.SetupError):
+            with self.assertRaises(S.BadRap) as c:
                 S.decrypt_self(blob, S.make_rap_lookup([bad]))
+        self.assertIn("the .rap does not match it", str(c.exception))
 
 
 if __name__ == "__main__":

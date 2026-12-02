@@ -17,8 +17,12 @@ Windows exe (HotShotsGolfLauncher.exe) so players need no Python.
     --ultimate-setup <args>                        run tools/build_ultimate_data.py (see its --help)
     --pkg-extract <in.pkg> <out dir>               extract a PS3 PKG (tools/pkg_extract.py)
     --setup <folder> <install dir> [--edition us|ult|both] [--dev-flash <dir>]
-                                                   set up from your own .pkg and .rap files, no
-                                                   RPCS3 and no firmware (tools/hsg_setup.py)
+                                                   set up from your own .pkg and .rap files (or an RPCS3
+                                                   folder, or an unpacked game folder), no RPCS3 and no
+                                                   firmware (tools/hsg_setup.py)
+    --update [--check] [--yes] [--no-restart]      look for a newer release and install it (hsg_update.py)
+    <folder>                                       a folder given as the only argument (drop it on the exe)
+                                                   opens the Set up tab with it filled in
 
 Editions (two separate game exes, each with its own paths):
   us   Hot Shots Golf: World Invitational (US 1.03). Exe next to the launcher, or
@@ -205,6 +209,9 @@ DEFAULTS = {
     "ult_us_updates": "",     # extracted US updates 01.01 .. 01.03 (English source, optional)
     "ult_out": "",            # where the Ultimate data is built (game/ and hdd0/)
     "pkg_dir": "",            # folder of JP update .pkg files for the extractor
+    "update_check": True,     # ask GitHub for a newer release once a day (tools/hsg_update.py)
+    "update_last": 0,         # time of the last successful check (seconds since 1970)
+    "update_skip": "",        # release tag the player chose to skip
     # Per-edition paths. Blank means "use the exe's default" (docs/CLI.md) unless found
     # automatically (see eff_path); then no flag is passed.
     "editions": {e: {k: "" for k in ED_KEYS} for e in EDITIONS},
@@ -721,6 +728,9 @@ def run_tool(args):
     if args[0] == "--setup":
         import hsg_setup
         return hsg_setup.main(args[1:])
+    if args[0] == "--update":
+        import hsg_update
+        return hsg_update.cli(args[1:], HERE if FROZEN else None)
     if args[0] == "--pkg-extract":
         import runpy
         script = pkg_extract_script()
@@ -775,12 +785,157 @@ def attach_stdio():
         setattr(sys, name, fobj)
 
 
+# ------------------------------------------------------ first run, drag and drop
+
+def edition_ready(s, settings_file, ed):
+    """True when this edition has its decrypted program and a game folder (the files setup makes)."""
+    cur = dict(s, edition=ed)
+    exe = find_exe(cur, settings_file, ed)
+    exe_dir = os.path.dirname(exe)
+    g = eff_path(cur, settings_file, "game_dir", ed)
+    elf = eff_path(cur, settings_file, "elf", ed)
+    if not elf:
+        for c in ([os.path.join(exe_dir, "EBOOT.elf"), os.path.join(g or os.path.join(exe_dir, "game"), "USRDIR", "EBOOT.elf")]
+                  if ed == "us" else []):
+            if os.path.isfile(c):
+                elf = c
+                break
+    if not elf:
+        return False
+    if ed == "us":
+        sfo, _ = us_game_sfo(cur, settings_file, exe)
+        return bool(sfo)
+    return bool(g) and os.path.isfile(os.path.join(g, "PARAM.SFO"))
+
+
+def needs_setup(s, settings_file):
+    """True when neither edition has been set up: the window then opens on the Set up tab."""
+    return not any(edition_ready(s, settings_file, ed) for ed in EDITIONS)
+
+
+NEEDS_SETUP_TEXT = ("Set up the game first. Open the Set up tab, pick the folder that holds your game .pkg and "
+                    ".rap files (or an RPCS3 folder), and press Set up from my files. You can also drag that "
+                    "folder onto this window.")
+
+
+def folder_from_paths(paths):
+    """A dropped list of files and folders -> the one folder to set up from ('' when none exists)."""
+    paths = [p for p in paths if p and os.path.exists(p)]
+    if not paths:
+        return ""
+    if len(paths) == 1:
+        p = paths[0]
+        return os.path.normpath(p if os.path.isdir(p) else os.path.dirname(p))
+    try:
+        return os.path.normpath(os.path.commonpath([p if os.path.isdir(p) else os.path.dirname(p) for p in paths]))
+    except ValueError:
+        return os.path.normpath(paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0]))
+
+
+def enable_file_drop(root, on_drop):
+    """Accept files and folders dropped on the window (Win32 WM_DROPFILES, no extra packages, so it
+    freezes cleanly). on_drop(list of paths) runs on the Tk thread. Returns True when the hook is on."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32, shell32 = ctypes.windll.user32, ctypes.windll.shell32
+    root.update_idletasks()
+    hwnd = user32.GetAncestor(wintypes.HWND(root.winfo_id()), 2) or root.winfo_id()   # GA_ROOT
+    wndproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+    user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    user32.CallWindowProcW.restype = ctypes.c_ssize_t
+    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    shell32.DragQueryFileW.restype = wintypes.UINT
+    shell32.DragFinish.argtypes = [ctypes.c_void_p]
+    old = {"proc": None}
+    got = []
+
+    def poll():
+        while got:
+            on_drop(got.pop(0))
+        root.after(150, poll)
+
+    def proc(h, msg, wp, lp):
+        if msg == 0x233:                                   # WM_DROPFILES
+            paths = []
+            root._hsg_drop_seen = [msg, int(wp), None]
+            try:
+                n = shell32.DragQueryFileW(wp, 0xFFFFFFFF, None, 0)
+                root._hsg_drop_seen[2] = n
+                for i in range(n):
+                    ln = shell32.DragQueryFileW(wp, i, None, 0)
+                    buf = ctypes.create_unicode_buffer(ln + 1)
+                    shell32.DragQueryFileW(wp, i, buf, ln + 1)
+                    paths.append(buf.value)
+                shell32.DragFinish(wp)
+            except Exception:                              # noqa: BLE001
+                paths = []
+            if paths:
+                got.append(paths)                          # no Tcl calls inside the window procedure
+            return 0
+        return user32.CallWindowProcW(old["proc"], h, msg, wp, lp)
+
+    cb = wndproc(proc)
+    old["proc"] = user32.SetWindowLongPtrW(hwnd, -4, ctypes.cast(cb, ctypes.c_void_p))     # GWL_WNDPROC
+    root._hsg_drop = (cb, old)                             # keep the callback alive
+    for m in (0x233, 0x4A, 0x49):                          # also when the launcher runs elevated
+        try:
+            user32.ChangeWindowMessageFilterEx(wintypes.HWND(hwnd), m, 1, None)
+        except Exception:                                  # noqa: BLE001
+            pass
+    shell32.DragAcceptFiles(wintypes.HWND(hwnd), True)
+    root.after(150, poll)
+    return True
+
+
+def post_test_drop(root, path):
+    """Test hook (HSG_SELFTEST_DROP): post a real WM_DROPFILES with a GlobalAlloc'd HDROP to this
+    window, as the shell does for a drag in the same process."""
+    import ctypes
+    import struct
+    from ctypes import wintypes
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    k32.GlobalAlloc.restype = ctypes.c_void_p
+    k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+    blob = struct.pack("<IiiII", 20, 0, 0, 0, 1) + (path + "\0\0").encode("utf-16-le")
+    h = k32.GlobalAlloc(0x42, len(blob))                   # GMEM_MOVEABLE | GMEM_ZEROINIT
+    k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    ctypes.memmove(k32.GlobalLock(h), blob, len(blob))
+    k32.GlobalUnlock(h)
+    hwnd = u32.GetAncestor(wintypes.HWND(root.winfo_id()), 2)
+    return bool(u32.PostMessageW(wintypes.HWND(hwnd), 0x233, h, 0))
+
+
+def update_pref(settings_file, key, value, s=None):
+    """Store one update setting (check on/off, last check, skipped tag) in the settings file without
+    touching anything else the file holds."""
+    if s is not None:
+        s[key] = value
+    try:
+        cur = load_settings(settings_file)
+        cur[key] = value
+        save_settings(settings_file, cur)
+    except (OSError, ValueError):
+        pass
+
+
 # -------------------------------------------------------------------------- GUI
 
-def run_gui(settings_file):
+def run_gui(settings_file, drop_folder=""):
     import queue
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, simpledialog
+    try:
+        import hsg_update as U
+    except ImportError:
+        U = None
 
     root = tk.Tk()
     root.title("Hot Shots Golf Launcher")
@@ -824,6 +979,9 @@ def run_gui(settings_file):
     unl_note.grid(row=3, column=1, sticky="w", padx=6)
     sv_note = ttk.Label(top, text="", foreground="#666", wraplength=620)
     sv_note.grid(row=4, column=1, sticky="w", padx=6)
+    banner = ttk.Label(top, text=NEEDS_SETUP_TEXT, foreground="#b00", wraplength=620, justify="left")
+    banner.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    banner.grid_remove()
 
     nb = ttk.Notebook(root)
     nb.pack(fill="both", expand=True, padx=8, pady=8)
@@ -857,12 +1015,15 @@ def run_gui(settings_file):
                         "updates) and the game's .rap license. Setup finds each file by what is inside it, "
                         "builds everything the game needs next to the launcher, and checks the result. "
                         "No RPCS3 and no PS3 firmware are needed. If you also have the Japanese updates "
-                        "01.01 to 01.27 there, it sets up the Ultimate Edition too."),
+                        "01.01 to 01.27 there, it sets up the Ultimate Edition too. The folder can also be an RPCS3 "
+                        "folder (or its dev_hdd0) with the game installed, or an unpacked game folder "
+                        "(PARAM.SFO and USRDIR). Drag the folder onto this window to fill the box."),
               wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
     su_src = tk.StringVar(value="")
     su_flash = tk.StringVar(value="")
     ttk.Label(su, text="Folder with .pkg and .rap").grid(row=1, column=0, sticky="w", pady=2)
-    ttk.Entry(su, textvariable=su_src, width=52).grid(row=1, column=1, sticky="we", padx=4)
+    su_entry = ttk.Entry(su, textvariable=su_src, width=52)
+    su_entry.grid(row=1, column=1, sticky="we", padx=4)
     ttk.Button(su, text="Browse", command=lambda: browse_into(su_src)).grid(row=1, column=2)
     ttk.Label(su, text="Your dev_flash (optional)").grid(row=2, column=0, sticky="w", pady=2)
     ttk.Entry(su, textvariable=su_flash, width=52).grid(row=2, column=1, sticky="we", padx=4)
@@ -1019,6 +1180,8 @@ def run_gui(settings_file):
     pl.grid(row=1, column=0, columnspan=2, sticky="we", pady=8)
     pl_info = ttk.Label(sp, text="", foreground="#666", wraplength=540, justify="left")
     pl_info.grid(row=2, column=0, columnspan=3, sticky="w")
+    need_notes = [ttk.Label(sp, text="", foreground="#b00", wraplength=540, justify="left")]
+    need_notes[0].grid(row=99, column=0, columnspan=3, sticky="w", pady=6)
 
     def refresh_profiles():
         names = [DEFAULT_PROFILE] + list(s["profiles"])
@@ -1078,6 +1241,8 @@ def run_gui(settings_file):
 
     # ---- Ultimate setup
     us = tab("Ultimate setup")
+    need_notes.append(ttk.Label(us, text="", foreground="#b00", wraplength=540, justify="left"))
+    need_notes[1].grid(row=99, column=0, columnspan=3, sticky="w", pady=6)
     ttk.Label(us, text=("The Ultimate edition needs game data built from your own files: the US base "
                         "game (1.00) renamed for the JP program, the JP updates 01.01 to 01.27 "
                         "layered on top, and English menus and text. This runs "
@@ -1345,10 +1510,24 @@ def run_gui(settings_file):
         profile_info()
         check()
 
+    def refresh_banner():
+        need = needs_setup(s, state["file"])
+        state["need"] = need
+        if need:
+            banner.grid()
+        else:
+            banner.grid_remove()
+        for n in need_notes:
+            n.config(text="Set up the game first (Set up tab)." if need else "")
+        return need
+
     def check():
         cur = tmp_settings()
         errs, warns = validate(cur, state["file"])
         head = "%s, profile %s\n" % (EDITIONS[cur["edition"]], cur["profile"])
+        if refresh_banner():
+            show(NEEDS_SETUP_TEXT, "#b00")
+            return cur, errs
         if errs:
             show(head + "ERROR\n" + "\n".join(errs), "#b00")
         else:
@@ -1374,12 +1553,18 @@ def run_gui(settings_file):
     def play():
         cur = commit()
         _, errs = check()
+        if state.get("need"):
+            messagebox.showinfo("Set up the game first", NEEDS_SETUP_TEXT)
+            nb.select(0)
+            su_entry.focus_set()
+            return
         if errs:
             messagebox.showerror("Cannot start", "\n".join(errs))
             return
         save_settings(state["file"], cur)
         try:
             proc = launch(cur, state["file"])
+            state["proc"] = proc
         except Exception as e:                                # noqa: BLE001
             messagebox.showerror("Launch failed", str(e))
             return
@@ -1402,10 +1587,134 @@ def run_gui(settings_file):
             root.title("Hot Shots Golf Launcher - " + state["file"])
             refresh_all()
 
+    # ---- updates (tools/hsg_update.py): at most one check a day, notes, Update now / Later / Skip
+    ui_q = queue.Queue()
+    upd = {"win": None, "busy": False}
+    install_dir = os.environ.get("HSG_UPDATE_DIR") or (HERE if FROZEN else "")
+
+    def ui_pump():
+        try:
+            while True:
+                ui_q.get_nowait()()
+        except queue.Empty:
+            pass
+        root.after(200, ui_pump)
+
+    def game_running():
+        p = state.get("proc")
+        return bool(p and p.poll() is None)
+
+    def finish_update(info):
+        messagebox.showinfo("Updated", "Hot Shots Golf %s is installed. Your saves and settings were not "
+                                       "touched. The launcher restarts now." % info["version"])
+        if U.restart(install_dir):
+            root.destroy()
+
+    def show_update(info, manual=False):
+        if not U or (upd["win"] and upd["win"].winfo_exists()):
+            return
+        w = tk.Toplevel(root)
+        upd["win"] = w
+        w.title("Update available")
+        w.transient(root)
+        w.columnconfigure(0, weight=1)
+        ttk.Label(w, text="Hot Shots Golf %s is out. This launcher is %s." % (info["version"], U.current_version()),
+                  font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", padx=10, pady=(10, 4))
+        nt = tk.Text(w, height=14, width=84, wrap="word")
+        nt.insert("end", info["notes"].strip() or "(this release has no notes)")
+        nt.config(state="disabled")
+        nt.grid(row=1, column=0, sticky="nsew", padx=10)
+        msg = ttk.Label(w, text="Update now downloads the new version, checks it, and replaces only the program "
+                                "files. Saves, settings and your game files are not touched.",
+                        wraplength=560, foreground="#666")
+        msg.grid(row=2, column=0, sticky="w", padx=10, pady=4)
+        bar = ttk.Progressbar(w, mode="determinate", maximum=100)
+        bar.grid(row=3, column=0, sticky="we", padx=10)
+        bb = ttk.Frame(w)
+        bb.grid(row=4, column=0, sticky="we", padx=10, pady=8)
+        btns = []
+
+        def close(skip=False):
+            if skip:
+                update_pref(state["file"], "update_skip", info["tag"], s)
+            w.destroy()
+
+        def go():
+            if not install_dir:
+                messagebox.showinfo("Update", "This copy runs from source. Updating works from the release "
+                                              "HotShotsGolfLauncher.exe.", parent=w)
+                return
+            if game_running():
+                messagebox.showinfo("Update", "Close the game first, then press Update now.", parent=w)
+                return
+            for b in btns:
+                b.config(state="disabled")
+
+            def prog(done, total):
+                if total:
+                    ui_q.put(lambda: bar.config(value=100.0 * done / total))
+
+            def work():
+                try:
+                    U.fetch_and_apply(info, install_dir, log=lambda m: ui_q.put(lambda: msg.config(text=m)), progress=prog)
+                except U.UpdateError as e:
+                    err = str(e)
+                    def fail():
+                        for b in btns:
+                            b.config(state="normal")
+                        bar.config(value=0)
+                        msg.config(text=err, foreground="#b00")
+                    ui_q.put(fail)
+                    return
+                ui_q.put(lambda: (w.destroy(), finish_update(info)))
+            threading.Thread(target=work, daemon=True).start()
+
+        btns.append(ttk.Button(bb, text="Update now", command=go))
+        btns.append(ttk.Button(bb, text="Later", command=close))
+        btns.append(ttk.Button(bb, text="Skip this version", command=lambda: close(True)))
+        for b in btns:
+            b.pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(bb, text="Check for updates once a day", variable=V["update_check"],
+                        command=lambda: update_pref(state["file"], "update_check", bool(V["update_check"].get()), s)
+                        ).pack(side="right")
+        w.protocol("WM_DELETE_WINDOW", close)
+        state["update_shown"] = info["version"]
+
+    def start_update_check(manual=False):
+        if not U or upd["busy"]:
+            return
+        upd["busy"] = True
+
+        def work():
+            try:
+                info = U.find_update()
+                err = ""
+            except U.UpdateError as e:
+                info, err = None, str(e)
+            upd["busy"] = False
+
+            def done():
+                if not err:
+                    update_pref(state["file"], "update_last", int(time.time()), s)
+                if err:
+                    if manual:
+                        messagebox.showinfo("Check for updates", err)
+                elif info and info["newer"] and (manual or s.get("update_skip") != info["tag"]):
+                    show_update(info, manual)
+                elif manual:
+                    messagebox.showinfo("Check for updates", "You have the newest version (%s)." % U.current_version())
+            ui_q.put(done)
+        threading.Thread(target=work, daemon=True).start()
+
     bf = ttk.Frame(root)
     bf.pack(fill="x", padx=8, pady=8)
     ttk.Button(bf, text="Check", command=check).pack(side="left")
     ttk.Button(bf, text="Settings folder...", command=choose_folder).pack(side="left", padx=4)
+    if U:
+        ttk.Button(bf, text="Check for updates", command=lambda: start_update_check(True)).pack(side="left", padx=4)
+        ttk.Checkbutton(bf, text="Check once a day", variable=var("update_check", tk.BooleanVar),
+                        command=lambda: update_pref(state["file"], "update_check", bool(V["update_check"].get()), s)
+                        ).pack(side="left", padx=4)
     ttk.Button(bf, text="Save", command=save).pack(side="right")
     ttk.Button(bf, text="Save and Play", command=play).pack(side="right", padx=4)
     ed_box.bind("<<ComboboxSelected>>", apply_edition)
@@ -1416,6 +1725,55 @@ def run_gui(settings_file):
     load_paths()
     refresh_profiles()
     apply_edition()
+
+    # ---- first run, a folder dropped on the exe or the window
+    def take_folder(paths):
+        d = folder_from_paths(paths)
+        if not d:
+            return
+        su_src.set(d)
+        nb.select(0)
+        su_entry.focus_set()
+        su_add("[setup] folder: %s%s" % (d, chr(10)))
+        dump_state(False)
+
+    def dump_state(again=True):
+        """Write what the window shows to HSG_UI_STATE (a test hook; unset in normal use)."""
+        path = os.environ.get("HSG_UI_STATE")
+        if not path:
+            return
+        try:
+            data = {"tab": nb.tab(nb.select(), "text"), "su_src": su_src.get(), "need_setup": bool(state.get("need")),
+                    "focus": str(root.tk.call("focus", "-lastfor", str(root))), "su_entry": str(su_entry),
+                    "banner_shown": bool(banner.winfo_ismapped()), "update_shown": state.get("update_shown", ""),
+                    "drop_hook": bool(getattr(root, "_hsg_drop", None)), "drop_seen": getattr(root, "_hsg_drop_seen", None), "status": status.get("1.0", "end").strip()}
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except (OSError, tk.TclError):
+            pass
+        if again:
+            root.after(400, dump_state)
+
+    enable_file_drop(root, take_folder)
+    if os.environ.get("HSG_SELFTEST_DROP"):
+        root.after(2500, lambda: post_test_drop(root, os.environ["HSG_SELFTEST_DROP"]))
+    if U:
+        try:
+            U.recover(install_dir) if install_dir else None
+        except OSError:
+            pass
+    if drop_folder:
+        take_folder([drop_folder])
+    elif refresh_banner():
+        nb.select(0)
+        su_entry.focus_set()
+    else:
+        nb.select(1)
+    ui_pump()
+    if U and not os.environ.get("HSG_NO_UPDATE_CHECK") and U.check_due(s["update_check"], s["update_last"]):
+        root.after(1200, start_update_check)
+    root.after(300, lambda: (su_entry.focus_set() if state.get("need") or drop_folder else None))
+    root.after(500, dump_state)
     root.mainloop()
 
 
@@ -1423,10 +1781,14 @@ def run_gui(settings_file):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if FROZEN and argv:
+    if FROZEN and argv and argv[0].startswith("-"):
         attach_stdio()
-    if argv and argv[0] in ("--ultimate-setup", "--pkg-extract", "--setup"):
+    if argv and argv[0] in ("--ultimate-setup", "--pkg-extract", "--setup", "--update"):
         return run_tool(argv)
+    if argv and not argv[0].startswith("-") and os.path.exists(argv[0]):
+        # A folder (or files) dropped on the exe arrive as plain arguments: open Set up with it filled in.
+        run_gui(settings_path(None), folder_from_paths(argv))
+        return 0
     ap = argparse.ArgumentParser(description="Hot Shots Golf launcher")
     ap.add_argument("--settings", help="settings file or folder (default: hsg_settings.json beside the launcher)")
     ap.add_argument("--exe", help="override the exe path of the chosen edition for this run")
