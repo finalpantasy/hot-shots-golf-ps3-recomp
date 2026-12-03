@@ -42,6 +42,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -151,6 +152,18 @@ def _kb(name):
     return bytes.fromhex(load_keys()[name])
 
 
+def hsg_pkg_path():
+    """The Rust package extractor (hsg_pkg.exe): next to the bundled files in the launcher exe, else the
+    cargo release build in tools/hsg_pkg. '' when neither exists (the Python extractor is used)."""
+    if os.environ.get("HSG_NO_RUST"):
+        return ""
+    exe = "hsg_pkg.exe" if os.name == "nt" else "hsg_pkg"
+    for p in (os.path.join(BUNDLE, exe), os.path.join(HERE, "hsg_pkg", "target", "release", exe)):
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
 # --------------------------------------------------------------------- PARAM.SFO
 
 def parse_sfo(data):
@@ -220,7 +233,8 @@ class Pkg:
         raw = self.f.read(nb * 16)
         if self.mode == "retail":
             ctr = (int.from_bytes(self.riv, "big") + blk) & ((1 << 128) - 1)
-            ks = AES.new(_kb("pkg_gpkg_key"), AES.MODE_CTR, nonce=b"", initial_value=ctr).encrypt(b"\0" * len(raw))
+            dec = AES.new(_kb("pkg_gpkg_key"), AES.MODE_CTR, nonce=b"", initial_value=ctr).decrypt(raw)
+            return dec[pre:pre + length]
         else:
             qa = self.digest
             parts = []
@@ -265,21 +279,46 @@ class Pkg:
 
     def extract(self, out_dir, skip=(), log=None):
         """Write every file under out_dir, keeping the package's own tree. Names in skip
-        (matched against the full in-package path) are left out. Returns the file count."""
+        (matched against the full in-package path; directories too) are left out. Returns the file count."""
+        exe = hsg_pkg_path()
+        if exe:
+            n = self._extract_rust(exe, out_dir, skip)
+            if n is not None:
+                return n
+        return self._extract_py(out_dir, skip)
+
+    def _extract_rust(self, exe, out_dir, skip):
+        env = dict(os.environ, HSG_PKG_KEY=_kb("pkg_gpkg_key").hex())
+        cmd = [exe, "extract", self.path, out_dir]
+        for s in skip:
+            cmd += ["--skip", s]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               creationflags=flags)
+        except OSError:
+            return None
+        if r.returncode != 0:
+            raise SetupError("Unpacking %s failed: %s" % (os.path.basename(self.path),
+                                                          (r.stderr or "").strip() or "exit %d" % r.returncode))
+        try:
+            return int(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return None
+
+    def _extract_py(self, out_dir, skip):
         count = 0
         base = os.path.abspath(out_dir)
         for name, fo, fs, typ in self.items:
             parts = [p for p in name.replace("\\", "/").split("/") if p not in ("", ".", "..")
                      and not os.path.splitdrive(p)[0]]
-            if not parts:
+            if not parts or "/".join(parts) in skip:
                 continue
             dst = os.path.join(base, *parts)
             if os.path.commonpath([base, os.path.abspath(dst)]) != base:
                 continue
             if typ == 4:
                 os.makedirs(dst, exist_ok=True)
-                continue
-            if "/".join(parts) in skip:
                 continue
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as out:
@@ -1173,6 +1212,25 @@ def _extract(info, out_dir, log, skip=()):
     log("[pkg] %s -> %s (%d files)" % (os.path.basename(info.path), out_dir, n))
 
 
+def _hdd_skip(info):
+    """In-package names a 1.01/1.02 update must not put into hdd0/game/<id>: its EBOOT.BIN and everything
+    outside USRDIR except PARAM.SFO (icons, logos, trophy folders)."""
+    p = Pkg(info.path)
+    try:
+        names = [n for n, _o, _s, _t in p.items]
+    finally:
+        p.close()
+    out = []
+    for n in names:
+        parts = [x for x in n.replace("\\", "/").split("/") if x not in ("", ".", "..") and not os.path.splitdrive(x)[0]]
+        if not parts:
+            continue
+        j = "/".join(parts)
+        if j.upper() == "USRDIR/EBOOT.BIN" or (parts[0].upper() != "USRDIR" and j.upper() != "PARAM.SFO"):
+            out.append(j)
+    return out
+
+
 def _newest_eboot(pkgs, log):
     """Highest-version package that carries an EBOOT.BIN -> (info, bytes)."""
     for info in sorted(pkgs, key=lambda i: i.vkey(), reverse=True):
@@ -1289,13 +1347,8 @@ def setup_us(pkgs, raps, dest, log, dev_flash=None, games=()):
         hdd_overlay = [u for u in upd if u.vkey() <= (1, 2)]
     hdd = os.path.join(dest, "hdd0", "game", US_TITLE)
     for u in hdd_overlay:
-        tmp = os.path.join(dest, "work", "us-%s" % u.version)
-        _extract(u, tmp, log)
-        _copy_tree(os.path.join(tmp, "USRDIR"), os.path.join(hdd, "USRDIR"), skip_rel=("EBOOT.BIN",))
-        if os.path.isfile(os.path.join(tmp, "PARAM.SFO")):
-            os.makedirs(hdd, exist_ok=True)
-            shutil.copyfile(os.path.join(tmp, "PARAM.SFO"), os.path.join(hdd, "PARAM.SFO"))
-        shutil.rmtree(tmp, ignore_errors=True)
+        # straight into hdd0: USRDIR and PARAM.SFO only, never the program or the other root files
+        _extract(u, hdd, log, skip=_hdd_skip(u))
     install_fonts(dest, dev_flash, log)
     return {"elf": os.path.join(dest, "EBOOT.elf"), "game": game, "sha": got}
 

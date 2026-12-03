@@ -15,12 +15,15 @@ Bundled inside the exe:
   external/ps3recomp/tools/pkg_extract.py (when present)    PKG extractor (--pkg-extract)
   work/keys/ps3keys.json (git-ignored)                      Sony's public PS3 keys for --setup (hsg_setup.py);
                                                             the build stops with a message when it is missing
+  tools/hsg_pkg (cargo build --release)                     hsg_pkg.exe, the fast .pkg extractor for --setup
+                                                            (the build stops when cargo is missing)
   fonts/                                                    free substitute fonts (M PLUS 1p, SIL OFL)
   hsg_version.txt                                           the launcher's version, for the update check
 The exe holds no game data or textures. It carries the public PS3 keys, which stay out of git. The build files go to work/launcher-build.
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +63,18 @@ def main():
               "It is git-ignored on purpose. Run: python tools/make_keyfile.py (it reads RPCS3's "
               "Crypto/key_vault.cpp), then run this again. Nothing was built." % keys, file=sys.stderr)
         return 2
+    cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo.exe")
+    if not os.path.isfile(cargo):
+        print("cargo (Rust) is missing. Install it from https://rustup.rs, then run this again. "
+              "It builds tools/hsg_pkg, the .pkg extractor the launcher bundles. Nothing was built.", file=sys.stderr)
+        return 2
+    if subprocess.call([cargo, "build", "--release", "--locked"], cwd=str(TOOLS / "hsg_pkg")) != 0:
+        print("cargo build failed for tools/hsg_pkg. Nothing was built.", file=sys.stderr)
+        return 2
+    pkg_exe = TOOLS / "hsg_pkg" / "target" / "release" / "hsg_pkg.exe"
+    if not pkg_exe.is_file():
+        print("hsg_pkg.exe was not produced: %s" % pkg_exe, file=sys.stderr)
+        return 2
     work = ROOT / "work" / "launcher-build"
     work.mkdir(parents=True, exist_ok=True)
     a1, b1, c1 = (int(x) for x in VERSION.split("."))
@@ -74,6 +89,7 @@ def main():
            "--paths", str(TOOLS), "--version-file", str(vf),
            "--hidden-import", "build_ultimate_data", "--hidden-import", "jp127_english",
            "--hidden-import", "Crypto.Cipher.AES", "--hidden-import", "hsg_setup", "--hidden-import", "hsg_update", "--hidden-import", "hsg_fetch",
+           "--add-binary", "%s%s." % (pkg_exe, sep),
            "--add-data", "%s%s." % (keys, sep), "--add-data", "%s%s." % (stamp, sep), "--add-data", "%s%sfonts" % (ROOT / "fonts", sep),
            "--add-data", "%s%s%s" % (ROOT / "translations" / "jp127" / "message_text.tsv", sep,
                                      "translations/jp127"),
