@@ -12,7 +12,7 @@ body:
     attributes:
       label: Launcher version
       description: The first line of the Copy diagnostics text shows it. Or right-click HotShotsGolfLauncher.exe, Properties, Details.
-      placeholder: "0.4.5"
+      placeholder: "0.4.6"
     validations:
       required: true
   - type: dropdown

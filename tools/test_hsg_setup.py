@@ -34,7 +34,7 @@ def make_sfo(**kv):
     return struct.pack("<4sIIII", b"\0PSF", 0x101, kt, dt, len(kv)) + ents + keys + data
 
 
-def make_pkg(path, content_id, files, size_pad=0):
+def make_pkg(path, content_id, files, size_pad=0, debug=False):
     """Retail-style PS3 package holding `files` {name: bytes}, encrypted with the package key."""
     from Crypto.Cipher import AES
     names = b""
@@ -49,20 +49,37 @@ def make_pkg(path, content_id, files, size_pad=0):
     off = data_at
     noff = name_at
     for n, blob in files.items():
+        if blob is None:        # a directory entry
+            table += struct.pack(">IIQQII", noff, len(n), off, 0, 4, 0)
+            noff += len(n) + 1
+            continue
         table += struct.pack(">IIQQII", noff, len(n), off, len(blob), 3, 0)
         noff += len(n) + 1
         body += blob + b"\0" * ((-len(blob)) % 16)
         off += len(blob) + ((-len(blob)) % 16)
     plain = table + names + b"\0" * (data_at - base - len(names)) + body + b"\0" * size_pad
     riv = bytes(range(16))
-    ks = AES.new(S._kb("pkg_gpkg_key"), AES.MODE_CTR, nonce=b"",
-                 initial_value=int.from_bytes(riv, "big")).encrypt(plain)
+    digest = bytes(range(0xA0, 0xB0))
+    if debug:
+        import hashlib as _h
+        ks = b""
+        for i in range((len(plain) + 15) // 16):
+            k = bytearray(0x40)
+            k[0:8] = k[8:16] = digest[0:8]
+            k[16:24] = k[24:32] = digest[8:16]
+            k[0x38:0x40] = i.to_bytes(8, "big")
+            ks += _h.sha1(bytes(k)).digest()[:16]
+        ks = bytes(a ^ b for a, b in zip(plain, ks))
+    else:
+        ks = AES.new(S._kb("pkg_gpkg_key"), AES.MODE_CTR, nonce=b"",
+                     initial_value=int.from_bytes(riv, "big")).encrypt(plain)
     hdr = bytearray(0xC0)
     hdr[0:4] = b"\x7fPKG"
-    struct.pack_into(">HH", hdr, 4, 0x8000, 1)
+    struct.pack_into(">HH", hdr, 4, 0 if debug else 0x8000, 1)
     struct.pack_into(">I", hdr, 0x14, len(files))
     struct.pack_into(">QQQ", hdr, 0x18, 0xC0 + len(plain), 0xC0, len(plain))
     hdr[0x30:0x30 + len(content_id)] = content_id.encode()
+    hdr[0x60:0x70] = digest
     hdr[0x70:0x80] = riv
     with open(path, "wb") as f:
         f.write(bytes(hdr) + ks)
@@ -122,6 +139,39 @@ class Identify(unittest.TestCase):
         pk.extract(out)
         pk.close()
         self.assertEqual(open(os.path.join(out, "USRDIR", "EBOOT.BIN"), "rb").read(), b"SCE\0stub")
+
+    def test_rust_and_python_extractors_give_the_same_tree(self):
+        exe = S.hsg_pkg_path()
+        if not exe:
+            self.skipTest("hsg_pkg.exe is not built (cargo build --release in tools/hsg_pkg)")
+        files = {"PARAM.SFO": make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER="01.03"),
+                 "USRDIR": None, "USRDIR/EBOOT.BIN": b"SCE\0stub", "USRDIR/a/b.dat": bytes(range(256)) * 20011 + b"xyz",
+                 "USRDIR/empty": b"", "ICON0.PNG": b"png", "../evil.txt": b"no", "C:/drive.txt": b"d",
+                 "USRDIR/odd.bin": b"q" * 13}
+        for debug in (False, True):
+            p = os.path.join(self.d, "x%d.pkg" % debug)
+            make_pkg(p, "UP9000-NPUA80864_00-0000111122223333", files, debug=debug)
+            trees = []
+            for name, rust in (("py", False), ("rs", True)):
+                out = os.path.join(self.d, "o%d%s" % (debug, name))
+                pk = S.Pkg(p)
+                try:
+                    skip = ("ICON0.PNG", "USRDIR/odd.bin")
+                    n = pk._extract_rust(exe, out, skip) if rust else pk._extract_py(out, skip)
+                finally:
+                    pk.close()
+                t = {}
+                for dp, dn, fn in os.walk(out):
+                    for d in dn:
+                        t[os.path.relpath(os.path.join(dp, d), out) + "/"] = None
+                    for f in fn:
+                        with open(os.path.join(dp, f), "rb") as fh:
+                            t[os.path.relpath(os.path.join(dp, f), out)] = fh.read()
+                trees.append((n, t))
+            self.assertEqual(trees[0], trees[1])
+            self.assertEqual(trees[1][1][os.path.join("USRDIR", "a", "b.dat")], files["USRDIR/a/b.dat"])
+            self.assertNotIn("ICON0.PNG", trees[1][1])
+            self.assertEqual(trees[1][0], 6)
 
     def test_missing_inputs_are_plain_lines(self):
         lines = []
