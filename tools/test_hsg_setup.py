@@ -1157,15 +1157,27 @@ class OtherRegions(unittest.TestCase):
         self.pkg("eu.pkg", "NPEA00424")
         text = self.run_setup()
         self.assertIn("NPEA00424 (Europe, Everybody's Golf)", text)
-        self.assertIn("needs the US PSN copy of World Invitational (NPUA80864) for its base game today", text)
+        self.assertIn("the US edition needs the US PSN copy of World Invitational (NPUA80864)", text)
+        self.assertIn("Asia disc (BCAS20276)", text)        # the disc route is named
         self.assertFalse(os.path.exists(os.path.join(self.d, "inst", "game")))
 
     def test_asia_package_and_game_folder_are_both_named(self):
         self.pkg("asia.pkg", "NPHA80248")
-        self.game_folder("BCAS20276")
+        self.game_folder("BCAS20276")         # no EBOOT.BIN: not a complete disc dump
         text = self.run_setup()
         self.assertIn("NPHA80248 (Asia, Everybody's Golf 6)", text)
         self.assertIn("BCAS20276 (Asia, Everybody's Golf 6)", text)
+
+    def test_asia_disc_dump_is_ultimate_input_not_a_wrong_region(self):
+        self.pkg("asia.pkg", "NPHA80248")
+        self.game_folder("BCAS20276")
+        open(os.path.join(self.src, "BCAS20276", "USRDIR", "EBOOT.BIN"), "wb").close()
+        text = self.run_setup()
+        self.assertIn("missing the Japanese update packages", text)    # downloads are off in these tests
+        self.assertIn("NPHA80248 (Asia", text)
+        self.assertNotIn("BCAS20276 (Asia", text)
+        self.assertNotIn("PS3_GAME folder in the folder you pick", text)   # the disc is already here
+        self.assertFalse(os.path.exists(os.path.join(self.d, "inst", "game")))
 
     def test_japanese_game_alone_is_named_and_asks_for_the_us_base(self):
         self.pkg("jp.pkg", "BCJS30089", cid="JP9000-BCJS30089_00-0000111122223333")
@@ -1219,6 +1231,180 @@ class OtherRegions(unittest.TestCase):
         self.assertIn("Missing: ", text)
         self.assertNotIn("not the US copy", text)
         self.assertNotIn("Found BCJS30089", text)
+
+
+def make_disc(root, title, cat="DG", eboot=True, sub="PS3_GAME"):
+    """A disc dump: <root>/PS3_GAME/{PARAM.SFO, USRDIR/EBOOT.BIN, USRDIR/xbdata/...}."""
+    g = os.path.join(root, sub) if sub else root
+    os.makedirs(os.path.join(g, "USRDIR", "xbdata", "menu"), exist_ok=True)
+    with open(os.path.join(g, "PARAM.SFO"), "wb") as f:
+        f.write(make_sfo(TITLE_ID=title, CATEGORY=cat, APP_VER="01.00"))
+    if eboot:
+        open(os.path.join(g, "USRDIR", "EBOOT.BIN"), "wb").close()
+    with open(os.path.join(g, "USRDIR", "xbdata", "menu", "a.AS_01.xb"), "wb") as f:
+        f.write(b"x" * 1000)
+    return g
+
+
+class DiscBase(unittest.TestCase):
+    """An Asia or Japanese disc dump as the Ultimate Edition's base data (no US copy)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.src = os.path.join(self.d, "src")
+        self.dest = os.path.join(self.d, "inst")
+        os.makedirs(self.src)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def games(self):
+        return S.scan_all(self.src)[3]
+
+    def test_asia_disc_dump_is_a_base(self):
+        g = make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        b = S.disc_base(self.games())
+        self.assertIsNotNone(b)
+        self.assertEqual(os.path.normpath(b.path), os.path.normpath(g))
+
+    def test_patch_folder_and_incomplete_dump_are_not_bases(self):
+        make_disc(os.path.join(self.src, "dev_hdd0", "game"), "BCJS30089", cat="GD", sub="BCJS30089")
+        make_disc(os.path.join(self.src, "half"), "BCAS20276", eboot=False)
+        self.assertIsNone(S.disc_base(self.games()))
+
+    def test_asia_disc_wins_over_japanese_disc(self):
+        make_disc(os.path.join(self.src, "a"), "BCJS30089")
+        make_disc(os.path.join(self.src, "b"), "BCAS20276")
+        self.assertEqual(S.disc_base(self.games()).title, "BCAS20276")
+
+    def test_us_disc_like_folder_of_another_game_is_ignored(self):
+        make_disc(os.path.join(self.src, "x"), "BLUS30001")
+        self.assertIsNone(S.disc_base(self.games()))
+
+    @unittest.skipUnless(HAVE_KEYS, "PS3 key file not present")
+    def test_disc_only_auto_sets_up_only_the_ultimate_edition(self):
+        make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        lines = []
+        rc = S.run_setup(self.src, self.dest, log=lines.append, download=False)
+        text = "\n".join(lines)
+        self.assertEqual(rc, 2)
+        self.assertIn("only the Ultimate Edition is set up", text)
+        self.assertIn("missing the Japanese update packages", text)
+        self.assertNotIn("No 1.00 game package found", text)
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "game")))
+
+    def test_ultimate_stage_uses_the_disc_folder_as_base(self):
+        g = make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        seen = {}
+
+        def fake(pkgs, raps, dest, log, us_game_dir=None, *a, **k):
+            seen["base"] = us_game_dir
+            return {"sha": "x"}
+        real, S.setup_ultimate = S.setup_ultimate, fake
+        try:
+            S._ult_stage([], [], self.games(), self.dest, print, None, False, False, [], {})
+        finally:
+            S.setup_ultimate = real
+        self.assertEqual(os.path.normpath(seen["base"]), os.path.normpath(g))
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "game")))   # the disc is read in place
+
+    def test_us_game_wins_over_the_disc(self):
+        make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        os.makedirs(os.path.join(self.dest, "game"))
+        with open(os.path.join(self.dest, "game", "PARAM.SFO"), "wb") as f:
+            f.write(make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER="01.00"))
+        seen = {}
+
+        def fake(pkgs, raps, dest, log, us_game_dir=None, *a, **k):
+            seen["base"] = us_game_dir
+            return {"sha": "x"}
+        real, S.setup_ultimate = S.setup_ultimate, fake
+        try:
+            S._ult_stage([], [], self.games(), self.dest, print, None, False, False, [], {})
+        finally:
+            S.setup_ultimate = real
+        self.assertEqual(os.path.normpath(seen["base"]), os.path.normpath(os.path.join(self.dest, "game")))
+
+    def test_merged_us_install_builds_ultimate_from_the_disc(self):
+        g = make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        us = os.path.join(self.src, "dev_hdd0", "game", "NPUA80864")
+        os.makedirs(os.path.join(us, "USRDIR"))
+        with open(os.path.join(us, "PARAM.SFO"), "wb") as f:
+            f.write(make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER="01.03"))
+        os.makedirs(os.path.join(self.dest, "game"))
+        with open(os.path.join(self.dest, "game", "PARAM.SFO"), "wb") as f:
+            f.write(make_sfo(TITLE_ID="NPUA80864", CATEGORY="HG", APP_VER="01.03"))
+        seen = {}
+
+        def fake(pkgs, raps, dest, log, us_game_dir=None, *a, **k):
+            seen["base"] = us_game_dir
+            return {"sha": "x"}
+        real, S.setup_ultimate = S.setup_ultimate, fake
+        try:
+            S._ult_stage([], [], self.games(), self.dest, print, None, False, False, [], {"us": {}})
+        finally:
+            S.setup_ultimate = real
+        self.assertEqual(os.path.normpath(seen["base"]), os.path.normpath(g))
+
+    def test_space_estimate_counts_no_base_copy_on_the_same_drive(self):
+        make_disc(os.path.join(self.src, "EG6"), "BCAS20276")
+        self.assertEqual(S.estimate_need([], self.games(), "ult", False, self.dest), 0)
+
+    def test_ultimate_install_without_us_game_is_complete_on_disk(self):
+        ult = os.path.join(self.dest, "ultimate", "data")
+        for f in (("eboot", "jp127.elf"), ("game", "PARAM.SFO"), ("game", "LANG.txt")):
+            os.makedirs(os.path.join(ult, f[0]), exist_ok=True)
+            open(os.path.join(ult, *f), "wb").close()
+        self.assertEqual(S._editions_on_disk(self.dest), ["ult"])
+
+    def test_missing_base_message_names_the_disc_route(self):
+        with self.assertRaises(S.SetupError) as cm:
+            S._fetch_ult([], [], self.dest, print, [])
+        self.assertIn("BCAS20276", str(cm.exception))
+        self.assertIn("Nothing was downloaded", str(cm.exception))
+
+
+class DiscRecipe(unittest.TestCase):
+    """build_ultimate_data's disc recipes."""
+
+    def setUp(self):
+        import build_ultimate_data as B
+        self.B = B
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_base_kind_from_title_id(self):
+        for title, kind in (("NPUA80864", "us"), ("BCAS20276", "asia"), ("BCJS30089", "jp"), ("NPEA00424", None)):
+            g = make_disc(os.path.join(self.d, title), title)
+            self.assertEqual(self.B.base_kind(g), kind, title)
+        self.assertIsNone(self.B.base_kind(os.path.join(self.d, "nowhere")))
+
+    def test_asia_renames(self):
+        cfg = self.B.BASES["asia"]
+        self.assertEqual(self.B.base_target("xbdata/chara_asia/a.xb", cfg), "xbdata/chara/a.xb")
+        self.assertEqual(self.B.base_target("xbdata/menu/m.AS_01.xb", cfg), "xbdata/menu/m.JP_00.xb")
+        self.assertEqual(self.B.base_target("movie_AS/op.pam", cfg), "movie/op.pam")
+        self.assertIsNone(self.B.base_target("xbdata/menu/m.AS_09.xb", cfg))
+
+    def test_japanese_disc_keeps_its_names(self):
+        cfg = self.B.BASES["jp"]
+        for rel in ("xbdata/chara/a.xb", "xbdata/menu/m.JP_00.xb", "movie/op.pam"):
+            self.assertEqual(self.B.base_target(rel, cfg), rel)
+        self.assertIsNone(self.B.base_target("xbdata/menu/m.US_01.xb", cfg))
+
+    def test_auto_base_with_an_unsupported_folder_stops(self):
+        g = make_disc(os.path.join(self.d, "eu"), "NPEA00424")
+        argv = sys.argv
+        sys.argv = ["build_ultimate_data", "--base", "auto", "--base-dir", g, "--out", os.path.join(self.d, "o")]
+        try:
+            self.assertEqual(self.B.main(), 2)
+        finally:
+            sys.argv = argv
+        self.assertFalse(os.path.exists(os.path.join(self.d, "o")))
 
 
 if __name__ == "__main__":

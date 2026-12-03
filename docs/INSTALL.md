@@ -23,14 +23,16 @@ Setup gets the free updates from Sony's server itself. Only these two files come
 
 ### Which copy you need
 
-Setup needs the **US PSN download, `NPUA80864`**, for the base game. Each region sold its own copy under its own ID. Other copies, and what works today:
+The US edition needs the **US PSN download, `NPUA80864`**. The Ultimate Edition can be built from that copy or from a dump of the Asia or Japanese disc. Each region sold its own copy under its own ID. Other copies, and what works today:
 
 | Edition | ID | Works today |
 | --- | --- | --- |
-| US PSN (World Invitational) | `NPUA80864` | Yes. This is the copy setup needs |
-| Europe (Everybody's Golf) | `NPEA00424` | No. Setup says it found the Europe copy and stops. Other regions cannot stand in for the US base game yet |
-| Asia | `NPHA80248` (PSN), `BCAS20276` (disc) | No. Same as Europe |
-| Japan (Minna no Golf 6) | `NPJA00086` (PSN), `BCJS30089` (disc) | Only as part of the Ultimate Edition. Setup downloads the `BCJS30089` updates for you, and a full set of `NPJA00086` updates with its `.rap` is accepted (untested). The base game must still be the US copy |
+| US PSN (World Invitational) | `NPUA80864` | Yes, both editions. This is the copy the US edition needs |
+| Asia disc (Everybody's Golf 6) | `BCAS20276` | The Ultimate Edition, in English. No `.rap` needed. See [Ultimate Edition from a disc](#ultimate-edition-from-a-disc) |
+| Japan disc (Minna no Golf 6) | `BCJS30089` | The Ultimate Edition, untested (no dump was available to test with). Most text stays Japanese, because the Japanese disc has no English text to take it from |
+| Europe (Everybody's Golf) | `NPEA00424` | No. Setup says it found the Europe copy and stops. Other regions cannot stand in for the US game |
+| Asia PSN | `NPHA80248` | No. Same as Europe |
+| Japan PSN | `NPJA00086` | Only its updates, for the Ultimate Edition: a full set of its 27 updates with its `.rap` is accepted (untested). Setup downloads the `BCJS30089` disc updates otherwise |
 
 ### If you still need a copy
 
@@ -60,7 +62,7 @@ The folder does not have to hold packages. Setup also takes either of these, and
 | A game already installed in RPCS3 | The RPCS3 folder, its `dev_hdd0` folder, or `dev_hdd0\game\NPUA80864` | Setup reads the license from `dev_hdd0\home\<user>\exdata`. If the installed game is older than 1.03, setup downloads update 1.03. RPCS3 itself is not needed, and setup changes nothing in that folder |
 | A game folder you unpacked yourself | The folder that holds `PARAM.SFO` and `USRDIR` (or the `PS3_GAME` folder of a disc dump) | The `.rap` can sit inside it or beside it. Setup downloads the updates the folder lacks |
 
-For the Ultimate Edition, setup downloads the 27 Japanese updates as separate packages, because its build layers them one at a time. An RPCS3 install of the Japanese game merges them into one folder, so setup cannot use it. The Ultimate build also needs the plain 1.00 US game (the `.pkg` or an unpacked 1.00 folder). Given only an RPCS3 install with the US updates merged in, setup sets up the US game and says why it skipped the Ultimate Edition.
+For the Ultimate Edition, setup downloads the 27 Japanese updates as separate packages, because its build layers them one at a time. An RPCS3 install of the Japanese updates merges them into one folder, so setup cannot use it. The Ultimate build also needs base game data: the plain 1.00 US game (the `.pkg` or an unpacked 1.00 folder), or a disc dump, see [Ultimate Edition from a disc](#ultimate-edition-from-a-disc). Given only an RPCS3 install with the US updates merged in, setup sets up the US game and says why it skipped the Ultimate Edition.
 
 ## Updates from Sony's server
 
@@ -169,11 +171,19 @@ If you have a firmware dump, point the **Your dev_flash** box (or `--dev-flash <
 
 ## Ultimate Edition
 
-Setup builds the Ultimate Edition (the Japanese 1.27 program with English text) along with the US game. It needs the US 1.00 game and every Japanese update from 01.01 to 01.27, which it downloads. The box **Also set up the Ultimate Edition** on the Set up tab is ticked by default; untick it to set up the US game alone, or pass `--edition us`. If the Ultimate part fails, for example because the connection drops during its 1.73 GB of downloads, the US game is still set up and ready, and the log says so. To add the Ultimate Edition later, run setup again with the same folder: finished downloads are kept.
+Setup builds the Ultimate Edition (the Japanese 1.27 program with English text) along with the US game. It needs the US 1.00 game (or a disc dump, see [Ultimate Edition from a disc](#ultimate-edition-from-a-disc)) and every Japanese update from 01.01 to 01.27, which it downloads. The box **Also set up the Ultimate Edition** on the Set up tab is ticked by default; untick it to set up the US game alone, or pass `--edition us`. If the Ultimate part fails, for example because the connection drops during its 1.73 GB of downloads, the US game is still set up and ready, and the log says so. To add the Ultimate Edition later, run setup again with the same folder: finished downloads are kept.
 
 The 1.27 program is decrypted and checked the same way, against SHA-256 `D981EB7068076BEF9EDAC62C823201A010C0F33F692EF1ED35D8D948BCAB5960`. It comes from the disc game's updates (`BCJS30089`), which need no license file. A full set of the Japanese PSN download's updates (`NPJA00086`) with its `.rap` is also accepted when the folder holds all 27 of them. That copy has not been tested. With only some of them, setup downloads the disc game's updates instead. If its decrypted program has a different hash, setup stops with a plain message and prints the hash, because the port runs only the supported program.
 
 More about the Ultimate Edition is in `PLAYING.md` in the zip.
+
+### Ultimate Edition from a disc
+
+If you own the Asia disc (`BCAS20276`, Everybody's Golf 6) or the Japanese disc (`BCJS30089`, Minna no Golf 6), you can set up the Ultimate Edition from a dump of that disc, with no US copy and no `.rap`. A disc dump is a folder that holds `PS3_DISC.SFB` and a `PS3_GAME` folder, made from your own disc with a PS3 or a compatible Blu-ray drive. Point setup at that folder, or at a folder that holds it.
+
+Setup reads the disc in place and changes nothing on it. It downloads the 27 Japanese updates as usual (1.73 GB) and builds the Ultimate data from the disc's files: hard links when the disc dump is on the same drive as the install folder, copies otherwise (about 3.1 GB more). With no US game in the folder, setup builds only the Ultimate Edition, and the launcher opens on it. The US edition stays unavailable: it needs the US PSN copy.
+
+The Asia disc has English text, which the Ultimate Edition uses. It was tested from a disc-only folder through setup, character select and a full first hole in Challenge mode. The Japanese disc has not been tested, since no dump was available, and its text stays mostly Japanese: it has no English text to take, so only the strings in the project's own translation table become English. If both discs are in the folder, setup uses the Asia one. If the US game is in the folder too, setup uses the US game, as before.
 
 ## When it does not start
 
@@ -193,7 +203,8 @@ Setup exits with code 2 and a short message, with no Python error text, for any 
 | `None of the .rap files in your folder (...) open this game's update` | The same, for a folder with several `.rap` files. Add the right one |
 | `Your license does not open the 1.03 program` | The `.rap` (or `.rif`) is not for `NPUA80864`. Nothing else was downloaded |
 | `the license does not match it` | The `.rap` is damaged or from another game. Use the original 16-byte file |
-| `Found NPEA00424 (Europe, Everybody's Golf) in your folder. That is not the US copy` | Setup found another region's game. Only the US PSN copy works as the base game today. See [Which copy you need](#which-copy-you-need) |
+| `Found NPEA00424 (Europe, Everybody's Golf) in your folder. That is not the US copy` | Setup found another region's game. The US edition needs the US PSN copy. The Ultimate Edition also builds from an Asia or Japanese disc dump. See [Which copy you need](#which-copy-you-need) |
+| `Ultimate setup needs base game data` | Add the US 1.00 game `.pkg`, or a dump of the Asia or Japanese disc (the folder that holds `PS3_GAME`). See [Ultimate Edition from a disc](#ultimate-edition-from-a-disc) |
 | `Could not download ... from Sony's update server` | Check the internet connection and run setup again. Finished downloads are kept, and a cut-off one resumes |
 | `Sony's update server refused the request for ... (HTTP 403)` | Usually a network filter, a proxy or a region block. Open the address in the message in a web browser. If your network needs a proxy, set the `HTTP_PROXY` and `HTTPS_PROXY` environment variables before you run setup. Or put that update package in your folder yourself |
 | `Sony's update server no longer has ...` | Put that update package in your folder yourself and run setup again |

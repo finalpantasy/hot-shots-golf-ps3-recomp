@@ -19,7 +19,9 @@ What it does
      <install>/EBOOT.elf and checks its SHA-256.
   3. Ultimate (JP 1.27): extracts the JP updates 01.01 .. 01.27, runs the existing Ultimate data
      build, decrypts the 1.27 EBOOT to <install>/ultimate/data/eboot/jp127.elf and checks its
-     SHA-256.
+     SHA-256. The base data is the US game, or with no plain US game a dumped Asia (BCAS20276)
+     or Japanese (BCJS30089) disc's PS3_GAME folder, read in place. A folder with a disc and no
+     US game sets up the Ultimate Edition alone.
   4. Fonts: copies a real dev_flash/data/font when the player gives one (--dev-flash), else
      installs the bundled free substitute font (fonts/, SIL OFL) under the names the runtime opens.
   Updates the folder lacks (US 1.01 to 1.03, JP 01.01 to 01.27) are downloaded from Sony's update
@@ -57,6 +59,10 @@ KNOWN = {
 }
 US_TITLE = "NPUA80864"
 JP_TITLES = ("BCJS30089", "NPJA00086")      # disc game, PSN download (NPJA00086 is untested here)
+# Disc releases whose dumped PS3_GAME folder (CATEGORY DG) can stand in for the US game as the Ultimate
+# Edition's base data. Asia first: its disc carries English text. The Japanese disc is untested (no dump).
+DISC_BASES = {"BCAS20276": "the Asia disc (Everybody's Golf 6)",
+              "BCJS30089": "the Japanese disc (Minna no Golf 6)"}
 US_FONT = "SCE-PS3-RD-R-LATIN2.TTF"
 
 
@@ -986,6 +992,12 @@ def estimate_need(pkgs, games, edition, download, dest=None):
     need = base[0].size if base else (_dir_size(inst.path) if inst else 0)
     if edition == "ult" and dest and os.path.isfile(os.path.join(dest, "game", "PARAM.SFO")):
         need = 0                                    # the US game is already in place: nothing is copied
+    elif edition == "ult" and not base and not inst and disc_base(games):
+        # A disc dump is read in place; its files are hard-linked when on the install's drive, else copied.
+        disc = disc_base(games).path
+        same = dest and os.path.splitdrive(os.path.abspath(disc))[0].upper() == \
+            os.path.splitdrive(os.path.abspath(dest))[0].upper()
+        need = 0 if same else _dir_size(os.path.join(disc, "USRDIR"))
     if edition in ("us", "both"):
         ups = [p.size for p in pkgs if p.title == US_TITLE and p.kind == "update" and p.vkey() <= (1, 2)]
         if not (inst and inst.vkey() >= (1, 1)):
@@ -1059,9 +1071,9 @@ def _editions_on_disk(dest):
     if sfo and os.path.isfile(os.path.join(dest, "EBOOT.elf")):
         out.append("us")
     ult = os.path.join(dest, "ultimate", "data")
-    if sfo and all(os.path.isfile(os.path.join(ult, *f)) for f in (("eboot", "jp127.elf"), ("game", "PARAM.SFO"),
-                                                                    ("game", "LANG.txt"))):
-        out.append("ult")       # LANG.txt is written last, by the English build
+    if all(os.path.isfile(os.path.join(ult, *f)) for f in (("eboot", "jp127.elf"), ("game", "PARAM.SFO"),
+                                                            ("game", "LANG.txt"))):
+        out.append("ult")       # LANG.txt is written last, by the English build; a disc base has no game/
     return out
 
 
@@ -1124,26 +1136,32 @@ OTHER_EDITIONS = {
 
 
 # Errors about a missing US base game or missing Japanese packages: only these get the region note.
-NOTE_ERRORS = ("No 1.00 game package found", "No Hot Shots Golf files found", "Ultimate setup needs the US base game",
+NOTE_ERRORS = ("No 1.00 game package found", "No Hot Shots Golf files found", "Ultimate setup needs base game data",
                "Ultimate setup is missing the Japanese update packages")
+
+DISC_HINT = ("The Ultimate Edition can also be built from a dump of the Asia disc (BCAS20276) or the Japanese "
+             "disc (BCJS30089): put the disc's PS3_GAME folder in the folder you pick.")
 
 
 def other_edition_note(pkgs, games):
     """'' when the US base game is here; else, if the folder holds a package or game folder of another
-    edition, a sentence that names it (title ID and region) and says the US PSN copy is needed."""
+    edition, a sentence that names it (title ID and region) and says what it can and cannot be used for."""
     if any(p.title == US_TITLE and p.kind == "base" for p in pkgs) or _best_game(games, (US_TITLE,)):
         return ""
     found = []
     ult_input = {p.title for p in pkgs if p.title in JP_TITLES and p.kind == "update"}     # valid Ultimate input
+    disc = disc_base(games)
+    if disc:
+        ult_input.add(disc.title)
     for t in [p.title for p in pkgs] + [g.title for g in games]:
         if t in OTHER_EDITIONS and t not in found and t not in ult_input:
             found.append(t)
     if not found:
         return ""
     names = ", ".join("%s (%s, %s)" % (t, OTHER_EDITIONS[t][0], OTHER_EDITIONS[t][1]) for t in found)
-    return ("Found %s in your folder. That is not the US copy: this project needs the US PSN copy of World "
-            "Invitational (%s) for its base game today, and other regions cannot be used in its place yet."
-            % (names, US_TITLE))
+    return ("Found %s in your folder. That is not the US copy: the US edition needs the US PSN copy of World "
+            "Invitational (%s), and other regions cannot be used in its place. %s"
+            % (names, US_TITLE, "" if disc else DISC_HINT)).rstrip()
 
 
 def _extract(info, out_dir, log, skip=()):
@@ -1184,6 +1202,21 @@ def _best_game(games, titles):
     """The highest-version unpacked game folder for one of these titles, or None."""
     c = [g for g in games if g.title in titles]
     return max(c, key=lambda g: g.vkey()) if c else None
+
+
+def disc_base(games):
+    """A dumped Asia or Japanese disc (its PS3_GAME folder, CATEGORY DG, with an EBOOT.BIN) that can be the
+    Ultimate Edition's base data, or None. Asia wins over Japan: its disc has the English text."""
+    c = [g for g in games if g.title in DISC_BASES and g.category == "DG" and g.eboot]
+    c.sort(key=lambda g: list(DISC_BASES).index(g.title))
+    return c[0] if c else None
+
+
+def _us_base_here(pkgs, games, dest=None):
+    """True when the US game can be the Ultimate base: already in <dest>/game, a 1.00 .pkg, or a 1.00 folder."""
+    inst = _best_game(games, (US_TITLE,))
+    return bool((dest and os.path.isfile(os.path.join(dest, "game", "PARAM.SFO")))
+                or any(p.title == US_TITLE and p.kind == "base" for p in pkgs) or (inst and inst.vkey() <= (1, 0)))
 
 
 def _program_hash_error(label, got, want, edition_name, hint=""):
@@ -1268,6 +1301,8 @@ def setup_us(pkgs, raps, dest, log, dev_flash=None, games=()):
 
 
 def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep_staging=False, games=()):
+    """us_game_dir is the base data's game folder: the US game (<dest>/game) or a dumped Asia/Japanese disc's
+    PS3_GAME folder; build_ultimate_data picks the recipe from its TITLE_ID."""
     jp = [p for p in pkgs if p.title in JP_TITLES and p.kind == "update"]
     titles = sorted({p.title for p in jp})
     if not jp:
@@ -1289,7 +1324,9 @@ def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep
     if gone:
         raise SetupError("Ultimate setup needs every Japanese update from 01.01 to 01.27. Missing: %s." % ", ".join(gone))
     if not us_game_dir or not os.path.isfile(os.path.join(us_game_dir, "PARAM.SFO")):
-        raise SetupError("Ultimate setup needs the US base game too (the 1.00 .pkg for %s)." % US_TITLE)
+        raise SetupError("Ultimate setup needs base game data: the US 1.00 game .pkg (%s), or a dump of the Asia "
+                         "disc (BCAS20276) or Japanese disc (BCJS30089), meaning the folder that holds its "
+                         "PS3_GAME folder." % US_TITLE)
     log("[ult] decrypting the 01.27 EBOOT.BIN (title %s)" % titles[0])
     info, blob = _newest_eboot(jp, log)
     if blob is None:
@@ -1320,7 +1357,10 @@ def setup_ultimate(pkgs, raps, dest, log, us_game_dir=None, dev_flash=None, keep
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import build_ultimate_data
     argv_save = sys.argv
-    sys.argv = ["build_ultimate_data", "--base", "us", "--lang", "en", "--out", out,
+    kind = build_ultimate_data.base_kind(us_game_dir) or "us"
+    log("[ult] base data: %s (%s)" % ({"us": "the US game", "asia": DISC_BASES["BCAS20276"],
+                                       "jp": DISC_BASES["BCJS30089"]}[kind], us_game_dir))
+    sys.argv = ["build_ultimate_data", "--base", kind, "--lang", "en", "--out", out,
                 "--base-dir", us_game_dir, "--updates", stage]
     try:
         rc = build_ultimate_data.main()
@@ -1438,11 +1478,10 @@ def _fetch_ult(pkgs, games, dest, log, fetched):
     """Download the Japanese updates 01.01 to 01.27 (the disc game's, BCJS30089) the folder lacks.
     -> the package list with the downloads added."""
     import hsg_fetch
-    base = [p for p in pkgs if p.title == US_TITLE and p.kind == "base"]
-    inst = _best_game(games, (US_TITLE,))
-    if not (os.path.isfile(os.path.join(dest, "game", "PARAM.SFO")) or base or (inst and inst.vkey() <= (1, 0))):
-        raise SetupError("The Ultimate Edition is built on the US game's data: put the 1.00 game package for "
-                         "World Invitational (US, %s) in the folder. Nothing was downloaded." % US_TITLE)
+    if not (_us_base_here(pkgs, games, dest) or disc_base(games)):
+        raise SetupError("The Ultimate Edition is built on base game data: put the 1.00 game package for World "
+                         "Invitational (US, %s) in the folder, or a dump of the Asia disc (BCAS20276) or Japanese "
+                         "disc (BCJS30089) with its PS3_GAME folder. Nothing was downloaded." % US_TITLE)
     jp = [p for p in pkgs if p.title in JP_TITLES and p.kind == "update"]
     disc = [p for p in jp if p.title == hsg_fetch.ULT_TITLE]
     other = [p for p in jp if p.title != hsg_fetch.ULT_TITLE]
@@ -1519,14 +1558,20 @@ def run_setup(src, dest, edition="auto", dev_flash=None, keep_staging=False, log
             log("[scan] skipped: " + note)
         has_us = any(p.title == US_TITLE for p in pkgs) or any(g.title == US_TITLE for g in games)
         has_jp = any(p.title in JP_TITLES for p in pkgs)
+        disc = disc_base(games)
+        if disc:
+            log("[scan] %s can be the Ultimate Edition's base data%s" % (
+                DISC_BASES[disc.title], " (the US game is used instead)" if has_us else ""))
         if edition == "auto":
-            if not (has_us or has_jp):
+            if not (has_us or has_jp or disc):
                 raise SetupError(_no_game_message(src, games, []))
-            if not has_jp and any(g.title in JP_TITLES for g in games):
+            if not has_us and disc:
+                log("[scan] no US game here: only the Ultimate Edition is set up, from %s" % DISC_BASES[disc.title])
+            if not has_jp and any(g.title in JP_TITLES and g.category != "DG" for g in games):
                 log("[scan] the Japanese game folder is one merged install: Ultimate needs the 27 update "
                     "packages, so only the US game is set up")
             if download and has_us:
-                if _plain_us_base(pkgs, games):
+                if _plain_us_base(pkgs, games) or disc:
                     edition, optional_ult = "both", True
                 else:
                     edition = "us"
@@ -1599,6 +1644,11 @@ def _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, 
         _preflight(dest)
     if download:
         pkgs = _fetch_ult(pkgs, games, dest, log, fetched)
+    disc = disc_base(games)
+    if disc and not _plain_us_base(pkgs, games) and _us_merged(games):
+        log("[ult] the US game here has its updates merged in; the Ultimate data is built from %s instead"
+            % DISC_BASES[disc.title])
+        return setup_ultimate(pkgs, raps, dest, log, disc.path, dev_flash, keep_staging, games)
     game = os.path.join(dest, "game")
     if not os.path.isfile(os.path.join(game, "PARAM.SFO")):
         # Ultimate only: the base game is still needed for its data.
@@ -1612,6 +1662,9 @@ def _ult_stage(pkgs, raps, games, dest, log, dev_flash, keep_staging, download, 
             _begin(dest, log, "ult")
             log("[ult] copying the US base game folder")
             _copy_tree(inst.path, game)
+        elif disc_base(games):
+            # No US game: the disc dump is read in place; its files are linked or copied into the Ultimate data.
+            game = disc_base(games).path
     elif res.get("us") and _best_game(games, (US_TITLE,)) and                     _best_game(games, (US_TITLE,)).vkey() >= (1, 1) and                     not any(p.title == US_TITLE and p.kind == "base" for p in pkgs):
         log("[ult] note: the US game here is an installed copy with updates merged in; "
             "the Ultimate data build has only been tested on the plain 1.00 base")

@@ -8,11 +8,15 @@ The release zip holds no game code, no game data and no licenses. The launcher e
 
 ## What do I need?
 
-Windows 10 or 11 on x86-64, a D3D12 graphics card, about 4 GB of free disk space for the US game alone and up to about 10 GB for both editions (the peak, counting downloads; setup checks the space itself and says how much it needs), and an internet connection for setup. From your own copy of the game you need two files: the 1.00 `.pkg` and the `.rap` license. [Get your game files](INSTALL.md#get-your-game-files) explains both. The project cannot supply them, does not link to downloads and will not help you find them.
+Windows 10 or 11 on x86-64, a D3D12 graphics card, about 4 GB of free disk space for the US game alone and up to about 10 GB for both editions (the peak, counting downloads; setup checks the space itself and says how much it needs), and an internet connection for setup. From your own copy of the game you need two files: the 1.00 `.pkg` and the `.rap` license. For the Ultimate Edition alone, a dump of the Asia or Japanese disc also works. [Get your game files](INSTALL.md#get-your-game-files) explains both. The project cannot supply them, does not link to downloads and will not help you find them.
 
 ## Which copy of the game works?
 
-The US PSN download, World Invitational, `NPUA80864`. The Europe (`NPEA00424`) and Asia copies cannot be used as the base game yet. The Ultimate Edition uses the Japanese updates, which setup downloads for you, on top of the US base game. The table is in [Which copy you need](INSTALL.md#which-copy-you-need).
+For both editions, the US PSN download, World Invitational, `NPUA80864`. The Ultimate Edition uses the Japanese updates, which setup downloads for you, on top of base game data from that copy.
+
+If you own the Asia disc (`BCAS20276`) or the Japanese disc (`BCJS30089`), a dump of it sets up the Ultimate Edition alone, with no `.rap`. The Asia disc was tested and gives English text. The Japanese disc is untested and its text stays mostly Japanese. See [Ultimate Edition from a disc](INSTALL.md#ultimate-edition-from-a-disc).
+
+The Europe copy (`NPEA00424`) and the Asia PSN copy (`NPHA80248`) cannot be used. The table is in [Which copy you need](INSTALL.md#which-copy-you-need).
 
 ## Windows says it protected my PC, or removed a file. Is the download safe?
 
