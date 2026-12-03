@@ -61,11 +61,11 @@ Captured from test runs of the Ultimate Edition on 2026-11-24.
 
 ## Status
 
-This table describes the current release, v0.4.4. Game version and features are as of that release.
+This table describes the current release, v0.4.5. Game version and features are as of that release.
 
 | Area | State |
 | --- | --- |
-| Game version | Official US 1.03 (`Ver.1.03` on the title screen). Ultimate Edition: Japanese 1.27 with English text, built from your own US disc and JP updates; some online-only lobby textures stay Japanese |
+| Game version | Official US 1.03 (`Ver.1.03` on the title screen). Ultimate Edition: Japanese 1.27 with English text, built from your own US copy (or an Asia or Japanese disc dump) and the JP updates; some online-only lobby textures stay Japanese |
 | Boot, menus, rounds | Work. Full rounds play from the title through the leaderboard |
 | Resolution | Any size from 160 to 16384 px, including 1440p and 4K. `--aspect fit` keeps 16:9 with black bars; `--aspect expand` widens the view for ultrawide screens |
 | HD textures | `--tex-dump`, `--tex-replace` and `tools/make_hd_pack.py` build and load replacement packs. No pack is included |
@@ -77,7 +77,7 @@ This table describes the current release, v0.4.4. Game version and features are 
 | Input | Xbox-style controllers (XInput) and the keyboard. PlayStation pads work through Steam Input or DS4Windows |
 | Audio | The mixer produces sound |
 | Intro and replay movies | Play (Windows H.264 decoder). `HSG_MOVIES=0` skips them |
-| Known gaps | First-time shader compiles still pause on a cold cache. Some visuals have not been compared with a real PS3. Online play does not work. Steam Deck, Linux, and AMD and Intel graphics cards are untested. The console-license and Japanese PSN (`NPJA00086`) setup routes have not been tried with real files |
+| Known gaps | First-time shader compiles still pause on a cold cache. Some visuals have not been compared with a real PS3. Online play does not work. Steam Deck, Linux, and AMD and Intel graphics cards are untested. The console-license, Japanese PSN (`NPJA00086`) and Japanese disc (`BCJS30089`) setup routes have not been tried with real files |
 
 Details and evidence are in [docs/STATUS.md](docs/STATUS.md), [docs/MODERN-PC-ROADMAP.md](docs/MODERN-PC-ROADMAP.md) and [docs/orchestration/STATE.md](docs/orchestration/STATE.md).
 
@@ -96,7 +96,7 @@ The release zip (`HotShotsGolfRecomp-<version>-win64.zip`) holds the launcher an
 
 One folder holding two files from your own copy of the game: the `.pkg` for the 1.00 game and the game's `.rap` license. No RPCS3 and no PS3 firmware are needed. The launcher's Set up tab (or `HotShotsGolfLauncher.exe --setup <folder> .`) downloads the free official updates from Sony's update server and checks each against a pinned SHA-256, reads the packages by their contents, decrypts the 1.03 executable with your license, checks it against a known hash, and writes `EBOOT.elf`, `game/`, `dev_flash/` (free substitute fonts) and `hdd0/` next to the exe. [docs/INSTALL.md](docs/INSTALL.md) has the details, including [Get your game files](docs/INSTALL.md#get-your-game-files) (what the `.pkg` and `.rap` are, which copy works) and the table of [setup messages](docs/INSTALL.md#when-it-does-not-start). If something goes wrong, the launcher's **Copy diagnostics** and **Open logs folder** buttons and the logs in `logs/` are what to send with a bug report; short answers are in the [FAQ](docs/FAQ.md).
 
-**Ultimate Edition.** Setup also downloads the Japanese disc game's updates 01.01 to 01.27 (1.73 GB) and builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
+**Ultimate Edition.** Setup also downloads the Japanese disc game's updates 01.01 to 01.27 (1.73 GB) and builds the game data from your US base game and those updates, and decrypts and checks the Japanese 1.27 program. If you own the Asia disc (`BCAS20276`) or the Japanese disc (`BCJS30089`), a dump of it can stand in for the US copy and sets up the Ultimate Edition alone, with no `.rap`; see [Ultimate Edition from a disc](docs/INSTALL.md#ultimate-edition-from-a-disc). The Japanese disc route is untested. `PLAYING.md` in the zip has the steps, and [docs/CLI.md](docs/CLI.md) lists the launcher options.
 
 **Start the game**
 

@@ -56,6 +56,8 @@ The messages setup can print, and what to do about each, are listed in [docs/INS
 
 Setup builds it along with the US game unless you untick "Also set up the Ultimate Edition". It downloads the Japanese disc game's updates 01.01 to 01.27 (`BCJS30089`, no license needed), sorts them by version, extracts them, builds the Ultimate data with English text, decrypts the 1.27 program and checks it. If you already have those update packages, put them in the folder and setup downloads only the ones it lacks.
 
+With no US copy, a dump of your own Asia disc (`BCAS20276`) or Japanese disc (`BCJS30089`) works as the base for the Ultimate Edition alone, with no `.rap`: put the folder that holds `PS3_GAME` in the setup folder. The Asia disc gives English text. The Japanese disc is untested and its text stays mostly Japanese. [Ultimate Edition from a disc](https://github.com/finalpantasy/hot-shots-golf-ps3-recomp/blob/main/docs/INSTALL.md#ultimate-edition-from-a-disc) has the details.
+
 A full set of the Japanese PSN download's updates (`NPJA00086`) is accepted too, with its own `.rap`. That copy is untested. If its 1.27 program differs from the supported one, setup stops and prints the hash.
 
 The English text is applied at build time from the translations bundled in the launcher. Some online-only lobby textures stay Japanese. The older steps (extract the updates yourself, then press the Ultimate setup buttons) still work, and the Ultimate setup tab has the same checks.
