@@ -47,7 +47,7 @@ Award log, in order (all runs on one profile; `progress` is points toward the ne
 - **Pass:** placement halving for 9-hole events, first win +10 once per event, repeat ladder 100/50/25/10%, reset on a different event, whole ticket carried from points (12 per ticket), no points for a lost VS match.
 - **Pass:** results panel shows `Ticket Pts` and `Tickets` rows ([results](test-pass-0.4.4/grind-repeat-results.jpg)). The shop help bar shows `Capsule Machine (4 tickets)` ([shop](test-pass-0.4.4/grind-shop-ticket-hint.jpg)). The Challenge List shows the earned star ([list](test-pass-0.4.4/grind-challenge-list-1star.jpg)).
 - **Not tested in game:** 72/20/8 odds, pity, capsule draws, the post-max 5,000 shop points per ticket, under-par bonuses, the tier-below 25% rule, tier 6 full pay. No draws were made (`draws 0` in the final store).
-- **Stale note:** the 140-ticket target in the memory note `grind-ticket-economy` predates the odds change. `tools/grind_sim.py` with the shipped constants (12 points per ticket, odds 72/20/8, pity 25) gives a mean of 110.5 tickets to max all 15 rares (p10 90, p50 110, p90 131), 115.5 without pity. The 140 figure belongs to the old 65/25/10 odds at 10 points per ticket. `docs/PLAYING.md` already states 12 points, 72/20/8 and pity 25, so only the note needs correcting.
+- **Stale target:** the 140-ticket target in the project's planning notes predates the odds change. `tools/grind_sim.py` with the shipped constants (12 points per ticket, odds 72/20/8, pity 25) gives a mean of 110.5 tickets to max all 15 rares (p10 90, p50 110, p90 131), 115.5 without pity. The 140 figure belongs to the old 65/25/10 odds at 10 points per ticket. `docs/PLAYING.md` already states 12 points, 72/20/8 and pity 25, so only the planning notes needed correcting (done after this pass).
 - One-time first-win points are 35 x 10 + 14 x 20 = 630, which is about 52 tickets at 12 per ticket (static, from `port/hsg_jp127_unlocks.cpp`).
 - Observation: the in-game star bonus (1000 points) and rank bonus (1500) were paid again on every repeat win. That is stock game behavior as far as I can tell; it was not compared to the original.
 
@@ -97,7 +97,6 @@ Same scripted tee shot, burst capture of every frame around the swing, patch 004
 
 ## Follow-ups
 
-1. Correct the 140-ticket figure in the `grind-ticket-economy` memory note (about 110 with the shipped odds).
-2. Run the 72/20/8 capsule check (`HSG_CAPSULE_ODDS_SELFTEST`, `HSG_TICKET_AUTODRAW`, `tools/grind_sim.py --check-log`) and a won VS match when the PC is quiet.
-3. Re-measure 60 and 120 fps on an idle PC, US and Ultimate.
-4. Capture the 4K impact frames (flips 7600 to 7700).
+1. Run the 72/20/8 capsule check (`HSG_CAPSULE_ODDS_SELFTEST`, `HSG_TICKET_AUTODRAW`, `tools/grind_sim.py --check-log`) and a won VS match when the PC is quiet.
+2. Re-measure 60 and 120 fps on an idle PC, US and Ultimate.
+3. Capture the 4K impact frames (flips 7600 to 7700).
