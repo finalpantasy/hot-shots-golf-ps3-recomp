@@ -119,3 +119,37 @@ not linked into a combined executable.)
 ```
 
 Its run-time hooks are licensed under the Apache License, Version 2.0. The full text of PyInstaller's license is in its `COPYING.txt`, at https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt.
+
+## Rust crates bundled in HotShotsGolfLauncher.exe (hsg_pkg.exe)
+
+The `.pkg` extractor `hsg_pkg.exe` is built from `tools/hsg_pkg` and statically links these crates from https://crates.io. Each is offered under the MIT license (most also under Apache-2.0); this project uses them under the MIT license below.
+
+- aes, block-buffer, cipher, cpufeatures, crypto-common, ctr, digest, inout, sha1: Copyright (c) RustCrypto Developers
+- rayon, rayon-core: Copyright (c) The Rayon Developers
+- crossbeam-deque, crossbeam-epoch, crossbeam-utils: Copyright (c) The Crossbeam Project Developers
+- generic-array: Copyright (c) Bartłomiej Kamiński and generic-array contributors
+- typenum: Copyright (c) Paho Lurie-Gregg and Andre Bogus
+- libc: Copyright (c) The Rust Project Developers
+- cfg-if: Copyright (c) Alex Crichton
+- either: Copyright (c) bluss
+- version_check (build only): Copyright (c) Sergio Benitez
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
