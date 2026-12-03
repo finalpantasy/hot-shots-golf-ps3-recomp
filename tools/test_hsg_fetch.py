@@ -291,7 +291,8 @@ class SetupPrecheckTests(unittest.TestCase):
     def test_ultimate_without_the_us_game_downloads_nothing(self):
         rc, text = self.run_setup(edition="ult")
         self.assertEqual(rc, 2)
-        self.assertIn("built on the US game's data", text)
+        self.assertIn("built on base game data", text)
+        self.assertIn("Asia disc (BCAS20276)", text)
         self.assertFalse(os.path.isdir(os.path.join(self.d, "inst", "downloads")))
 
 

@@ -209,7 +209,7 @@ DEFAULTS = {
     "dlc_earn": True,         # HSG_DLC_EARN=0 when off (patch 0070)
     "extra_args": "",         # free text, appended as-is (hides nothing that exists)
     # Ultimate setup (tools/build_ultimate_data.py). Blank = the default for this install.
-    "ult_base": "",           # US base game folder (PARAM.SFO + USRDIR)
+    "ult_base": "",           # base game folder (PARAM.SFO + USRDIR): US 1.00, or an Asia/JP disc PS3_GAME
     "ult_updates": "",        # extracted JP updates 01.01 .. 01.27
     "ult_us_updates": "",     # extracted US updates 01.01 .. 01.03 (English source, optional)
     "ult_out": "",            # where the Ultimate data is built (game/ and hdd0/)
@@ -706,9 +706,9 @@ def ult_defaults(s, settings_file):
 
 
 def ult_setup_args(d, dry=False):
-    a = ["--base", "us", "--lang", "en", "--out", d["out"]]
+    a = ["--base", "auto" if d["base"] else "us", "--lang", "en", "--out", d["out"]]
     if d["base"]:
-        a += ["--base-dir", d["base"]]
+        a += ["--base-dir", d["base"]]      # auto: the US game, or an Asia/Japanese disc, by its TITLE_ID
     if d["updates"]:
         a += ["--updates", d["updates"]]
     if d["us_updates"]:
@@ -872,6 +872,16 @@ def edition_ready(s, settings_file, ed):
         sfo, _ = us_game_sfo(cur, settings_file, exe)
         return bool(sfo)
     return bool(g) and os.path.isfile(os.path.join(g, "PARAM.SFO"))
+
+
+def ready_edition(s, settings_file):
+    """The saved edition, or the other one when only that one is set up (an install built from an Asia or
+    Japanese disc has the Ultimate Edition and no US game)."""
+    ed = s["edition"]
+    if edition_ready(s, settings_file, ed):
+        return ed
+    others = [e for e in EDITIONS if e != ed and edition_ready(s, settings_file, e)]
+    return others[0] if others else ed
 
 
 def needs_setup(s, settings_file):
@@ -1216,6 +1226,7 @@ def run_gui(settings_file, drop_folder=""):
     root.title("Hot Shots Golf Launcher")
     state = {"file": settings_file, "fps_saved": None}
     s = load_settings(settings_file)
+    s["edition"] = ready_edition(s, settings_file)
     state["fps_saved"] = s["fps"]
     V = {}          # global setting variables
     PV = {}         # path variables of the edition on screen
@@ -1344,6 +1355,11 @@ def run_gui(settings_file, drop_folder=""):
                     su_add("\n[setup] %s\n" % ("finished" if rc == 0 else "stopped, exit code %s" % rc))
                     lp = su_job.get("log_path")
                     su_job["proc"] = None
+                    if rc == 0:
+                        ed = ready_edition(dict(s, edition=ed_key()), state["file"])
+                        if ed != ed_key():          # a disc-only setup: show the Ultimate Edition
+                            ed_var.set(EDITIONS[ed])
+                            apply_edition()
                     refresh_all()
                     if rc == 0:
                         txt, col, tab = setup_done_branch(state.get("need"), setup_unfinished(state["file"]))
@@ -1579,14 +1595,16 @@ def run_gui(settings_file, drop_folder=""):
     need_notes.append(ttk.Label(us, text="", foreground="#b00", wraplength=540, justify="left"))
     need_notes[1].grid(row=99, column=0, columnspan=3, sticky="w", pady=6)
     ttk.Label(us, text=("The Ultimate edition needs game data built from your own files: the US base "
-                        "game (1.00) renamed for the JP program, the JP updates 01.01 to 01.27 "
+                        "game (1.00) or a dumped Asia or Japanese disc, renamed for the JP program, "
+                        "the JP updates 01.01 to 01.27 "
                         "layered on top, and English menus and text. This runs "
                         "build_ultimate_data.py with jp127_english.py and the bundled translation "
                         "table. Needs the JP updates already extracted (folders 01.01 .. 01.27, "
                         "each with a USRDIR folder). Nothing is written outside the output "
                         "folder."), wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
-    row_path(us, 1, "ult_base", "US base game folder",
-             hint="Holds PARAM.SFO and USRDIR (the 1.00 base game).")
+    row_path(us, 1, "ult_base", "Base game folder",
+             hint="Holds PARAM.SFO and USRDIR: the US 1.00 game, or the PS3_GAME folder of an Asia "
+                  "(BCAS20276) or Japanese (BCJS30089) disc dump.")
     row_path(us, 3, "ult_updates", "JP updates folder",
              hint="Holds the extracted updates 01.01 .. 01.27 (BCJS30089).")
     row_path(us, 5, "ult_us_updates", "US updates folder (optional)",
@@ -2235,6 +2253,8 @@ def main(argv=None):
         s = load_settings(sf)
         if a.edition:
             s["edition"] = a.edition
+        else:
+            s["edition"] = ready_edition(s, sf)
         if a.profile:
             s["profile"] = a.profile
             if a.profile != DEFAULT_PROFILE and a.profile not in s["profiles"]:

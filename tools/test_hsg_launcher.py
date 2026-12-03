@@ -149,6 +149,52 @@ class Dropped(unittest.TestCase):
         self.assertEqual(L.folder_from_paths(["Z:/does/not/exist"]), "")
 
 
+class ReadyEdition(unittest.TestCase):
+    """An install set up from an Asia or Japanese disc has only the Ultimate Edition."""
+
+    def setUp(self):
+        self._frozen = L.FROZEN
+        L.FROZEN = True
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.sf = os.path.join(self.dir, L.SETTINGS_NAME)
+        touch(os.path.join(self.dir, L.EXE_NAME))
+        touch(os.path.join(self.dir, "ultimate", L.EXE_NAME))
+
+    def tearDown(self):
+        L.FROZEN = self._frozen
+        self.tmp.cleanup()
+
+    def add_ult(self):
+        touch(os.path.join(self.dir, "ultimate", "data", "eboot", "jp127.elf"))
+        touch(os.path.join(self.dir, "ultimate", "data", "game", "PARAM.SFO"))
+
+    def ed(self):
+        return L.ready_edition(L.load_settings(self.sf), self.sf)
+
+    def test_nothing_set_up_keeps_the_saved_edition(self):
+        self.assertEqual(self.ed(), "us")
+
+    def test_ultimate_only_install_opens_on_ultimate(self):
+        self.add_ult()
+        touch(os.path.join(self.dir, L.SETUP_STATE_NAME), b'{"state": "done", "editions": ["ult"]}')
+        self.assertEqual(self.ed(), "ult")
+        self.assertFalse(L.needs_setup(L.load_settings(self.sf), self.sf))
+
+    def test_both_ready_keeps_the_saved_edition(self):
+        self.add_ult()
+        touch(os.path.join(self.dir, "EBOOT.elf"))
+        touch(os.path.join(self.dir, "game", "PARAM.SFO"))
+        self.assertEqual(self.ed(), "us")
+
+    def test_print_command_without_edition_uses_the_ready_one(self):
+        self.add_ult()
+        out = os.path.join(self.dir, "cmd.txt")
+        L.main(["--settings", self.sf, "--print-command", "--out-file", out])
+        with open(out, encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("edition=ult"))
+
+
 class SetupState(FolderBase):
     def setUp(self):
         super().setUp()

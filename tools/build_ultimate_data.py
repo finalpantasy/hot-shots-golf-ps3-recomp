@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Assemble the game data for the JP 1.27 build (Minna no Golf 6, BCJS30089).
 
-usage: build_ultimate_data.py [--base us|asia] [--out A:/hsg-ultimate] [--lang en|ja] [--dry]
+usage: build_ultimate_data.py [--base us|asia|jp|auto] [--out A:/hsg-ultimate] [--lang en|ja] [--dry]
            [--base-dir <game folder with USRDIR and PARAM.SFO>]   (default work/game/base-1.00 for us)
+           (auto picks the recipe from the base folder's TITLE_ID: NPUA80864 us, BCAS20276 asia,
+            BCJS30089 jp; a disc's base folder is its PS3_GAME folder)
            [--updates <folder holding the extracted JP updates 01.01 .. 01.27>]
                                                                   (default A:/hsg-updates/x/BCJS30089)
            [--us-updates <folder holding extracted US updates 01.01 .. 01.03>]   (English source, optional)
@@ -29,6 +31,9 @@ Region renames applied to the base (the JP program asks for JP names):
         xbdata/course_localize/ -> xbdata/course/
         *.AS_01.xb              -> *.JP_00.xb
         movie_AS/, contents_AS/ -> movie/, contents/
+        (the Asia disc is then also the English source, with --asia-updates if given)
+  jp:   none (the JP disc already uses the JP names); *.JP_00.xb kept
+With a disc base and no --us-updates, no US English layer is used.
 Other localized variants (US_02/03/07, EU_*, AS_09/10) are left out. A JP update file always
 wins over a renamed base file. Archive entry keys inside the renamed base archives still hash
 the base's internal paths (data/chara_localize/..., data/course_localize/...); the JP build
@@ -47,15 +52,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # jp127_english sits 
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)     else Path(__file__).resolve().parent.parent
 UPD = Path("A:/hsg-updates/x/BCJS30089")
+ASIA_DEV = Path("A:/Everybody's Golf 6 (Asia) (En,Zh,Ko)/PS3_GAME")    # dev default only; setup passes --base-dir
 BASES = {
     "us": dict(usrdir=ROOT / "work/game/base-1.00/USRDIR", sfo=ROOT / "work/game/base-1.00/PARAM.SFO",
                dirs={"chara_localize": "chara", "course_localize": "course"}, loc="US_01",
                top={"movie_US": "movie", "contents_US": "contents"}, skip_top={"game"}),
-    "asia": dict(usrdir=Path("A:/Everybody's Golf 6 (Asia) (En,Zh,Ko)/PS3_GAME/USRDIR"),
-                 sfo=Path("A:/Everybody's Golf 6 (Asia) (En,Zh,Ko)/PS3_GAME/PARAM.SFO"),
+    # Asia disc (Everybody's Golf 6, BCAS20276): boots and plays with the JP 1.27 program (tested 12-02).
+    "asia": dict(usrdir=ASIA_DEV / "USRDIR", sfo=ASIA_DEV / "PARAM.SFO",
                  dirs={"chara_asia": "chara", "course_localize": "course"}, loc="AS_01",
                  top={"movie_AS": "movie", "contents_AS": "contents"}, skip_top=set()),
+    # Japanese disc (Minna no Golf 6, BCJS30089): the JP program's own data, so no renames. Not tested
+    # here (no dump); its text stays Japanese except the translation table's rows.
+    "jp": dict(usrdir=None, sfo=None, dirs={}, loc="JP_00", top={}, skip_top=set()),
 }
+BASE_TITLES = {"NPUA80864": "us", "BCAS20276": "asia", "BCJS30089": "jp"}
+
+
+def base_kind(game_dir):
+    """'us', 'asia' or 'jp' from the TITLE_ID in <game_dir>/PARAM.SFO, else None."""
+    try:
+        _v, ent = sfo_read(Path(game_dir) / "PARAM.SFO")
+    except (OSError, ValueError, struct.error):
+        return None
+    tid = next((e[2].split(b"\0")[0].decode("ascii", "replace") for e in ent if e[0] == "TITLE_ID"), "")
+    return BASE_TITLES.get(tid)
 LOC_RE = re.compile(r"\.(JP_00|US_0\d|EU_0\d|AS_\d\d)\.xb$", re.I)
 
 
@@ -166,7 +186,9 @@ def update_files():
 def check_inputs(a, cfg):
     """Return a list of plain-English problems with the inputs (empty = good)."""
     bad = []
-    if not (cfg["usrdir"].is_dir() and cfg["sfo"].is_file()):
+    if cfg["usrdir"] is None:
+        bad.append("Base game folder not given: pass --base-dir (the disc's PS3_GAME folder)")
+    elif not (cfg["usrdir"].is_dir() and cfg["sfo"].is_file()):
         bad.append(f"Base game folder is missing or incomplete: need USRDIR/ and PARAM.SFO in "
                    f"{cfg['sfo'].parent}")
     vers = []
@@ -187,7 +209,8 @@ def check_inputs(a, cfg):
 def main():
     global UPD
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", choices=sorted(BASES), default="us")
+    ap.add_argument("--base", choices=sorted(BASES) + ["auto"], default="us",
+                    help="base data recipe; auto reads the TITLE_ID of --base-dir")
     ap.add_argument("--out", default="A:/hsg-ultimate")
     ap.add_argument("--lang", choices=["en", "ja"], default="en")
     ap.add_argument("--dry", action="store_true")
@@ -198,16 +221,27 @@ def main():
     ap.add_argument("--asia-updates", help="extracted Asia updates BCAS20276; English source")
     ap.add_argument("--translations", default=None, help="message_text.tsv (default: the bundled one)")
     a = ap.parse_args()
+    if a.base == "auto":
+        a.base = base_kind(a.base_dir) if a.base_dir else None
+        if a.base is None:
+            print("[error] The base game folder %s is not a supported base: its PARAM.SFO must be the US "
+                  "game (NPUA80864), the Asia disc (BCAS20276) or the Japanese disc (BCJS30089)"
+                  % (a.base_dir or "(none given)"), flush=True)
+            return 2
     cfg, out = dict(BASES[a.base]), Path(a.out)
     if a.base_dir:
         b = Path(a.base_dir)
         cfg["usrdir"], cfg["sfo"] = b / "USRDIR", b / "PARAM.SFO"
+    if a.base == "asia" and not a.asia_dir and cfg["usrdir"] is not None:
+        a.asia_dir = str(cfg["usrdir"].parent)     # the Asia disc is its own English source
     if a.updates:
         UPD = Path(a.updates)
     import jp127_english
     jp127_english.configure(jp_updates=UPD, base_usrdir=cfg["usrdir"] if a.base == "us" else None,
                             us_updates=a.us_updates, asia_dir=a.asia_dir, asia_updates=a.asia_updates,
                             translations=a.translations)
+    if a.base != "us" and not a.us_updates:
+        jp127_english.US_LAYERS = []       # a disc base: no US copy, so no US English (not the dev-tree default)
     if a.translations is None:
         a.translations = str(jp127_english.TRANS)
     bad = check_inputs(a, cfg)
